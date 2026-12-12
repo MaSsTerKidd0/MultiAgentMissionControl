@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="token" content="__TOKEN__">
+  <title>Mission Control</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="/icon.svg" alt="">
+      <div><b>Mission Control</b><small id="vaultName">Agent Workspace</small></div>
+    </div>
+    <nav id="nav">
+      <button data-view="mission" class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg>Mission<span class="nav-badge" id="runBadge" hidden></span></button>
+      <button data-view="board"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>Board<span class="nav-count" id="taskCount"></span></button>
+      <button data-view="git"><svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.2v9.6M18 10.2c0 4-6 3-11 6.5"/></svg>Git<span class="nav-count" id="gitCount"></span></button>
+      <button data-view="images"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="2"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>Images<span class="nav-badge" id="imageBadge" hidden></span></button>
+      <button data-view="connectors"><svg viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7zM12 16v5"/></svg>Connectors<span class="nav-count" id="connCount"></span></button>
+      <button data-view="history"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>History</button>
+      <button data-view="usage"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/></svg>Usage</button>
+      <button data-view="memory"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>Memory</button>
+    </nav>
+    <div class="side-label">Agents <button class="link" id="refreshAgents" title="Re-detect CLIs">Rescan</button></div>
+    <div id="agentStatus" class="agent-status"></div>
+    <div class="side-foot">
+      <button class="side-btn" id="openVault"><svg viewBox="0 0 24 24"><path d="M12 2 4 7v10l8 5 8-5V7z"/><path d="m12 2 0 20M4 7l16 10M20 7 4 17" opacity=".35"/></svg>Open vault in Obsidian</button>
+      <button class="side-btn" id="openFolder"><svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>Open folder</button>
+      <button class="side-btn" id="themeToggle"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/></svg><span>Light mode</span></button>
+    </div>
+  </aside>
+
+  <main>
+    <!-- MISSION -->
+    <section class="view active" id="view-mission">
+      <header class="view-head">
+        <div>
+          <h1>New mission</h1>
+          <p>One goal, several agents — each with its own angle. Reports land in Obsidian under <code>Missions/</code>.</p>
+        </div>
+      </header>
+
+      <div class="composer" id="composer">
+        <div class="attachments" id="attachments"></div>
+        <textarea id="missionInput" rows="3" placeholder="What should the agents work on?  Drop, paste or attach images…"></textarea>
+        <div class="composer-bar">
+          <button class="icon-btn" id="attachBtn" title="Attach images"><svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6L15.5 6"/></svg></button>
+          <input type="file" id="fileInput" accept="image/*" multiple hidden>
+          <label class="pill select" title="Attach a task note as handoff context">
+            <svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h4"/></svg>
+            <select id="handoffSelect"></select>
+          </label>
+          <span class="pill subtle" title="Memory.md is included in every mission"><svg viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></svg>Memory</span>
+          <div class="conn-picker">
+            <button class="pill" id="connPill" title="Choose the MCP connectors agents may use in this mission"><svg viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7zM12 16v5"/></svg><span id="connPillText">No connectors</span></button>
+            <div class="popover" id="connPopover" hidden></div>
+          </div>
+          <label class="pill select" id="modePill" title="Advise: agents only answer. Build: each agent edits its own Git worktree of the repository.">
+            <svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.2v9.6M18 10.2c0 4-6 3-11 6.5"/></svg>
+            <select id="repoSelect"></select>
+          </label>
+          <div class="conn-picker">
+            <button class="pill" id="optsPill" title="Synthesizer, budget and time limit"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span id="optsPillText">Options</span></button>
+            <div class="popover" id="optsPopover" hidden></div>
+          </div>
+          <div class="spacer"></div>
+          <div class="agent-toggles" id="agentToggles"></div>
+          <button class="btn ghost" id="prepareBtn" title="Save copy-paste prompts for the desktop apps">Prepare prompts</button>
+          <button class="btn primary" id="runBtn"><svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg>Run<kbd>Ctrl ↵</kbd></button>
+        </div>
+      </div>
+
+      <div class="runbar" id="runbar" hidden>
+        <div class="runbar-main">
+          <span class="dot" id="runDot"></span>
+          <b id="runTitle">Running</b>
+          <span class="muted" id="runMeta"></span>
+        </div>
+        <span class="run-usage" id="runUsage" title="Total tokens and reported cost for this mission"></span>
+        <div class="progress"><i id="runProgress"></i></div>
+        <div class="runbar-actions">
+          <button class="btn ghost danger" id="stopBtn"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Stop</button>
+          <button class="btn ghost" id="compareBtn" hidden>Compare diffs</button>
+          <button class="btn ghost" id="viewReportBtn" hidden>View report</button>
+          <button class="btn ghost" id="obsidianReportBtn" hidden>Open in Obsidian</button>
+        </div>
+      </div>
+
+      <div class="lanes" id="lanes"></div>
+      <div id="synthesis"></div>
+    </section>
+
+    <!-- GIT -->
+    <section class="view" id="view-git">
+      <header class="view-head">
+        <div><h1>Git</h1><p>Your repositories: changes, commits, branches and the agents' build branches (<code>mc/…</code>).</p></div>
+        <div class="head-actions"><button class="btn primary" id="addRepoBtn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add repository</button></div>
+      </header>
+      <div class="git-layout">
+        <aside class="repo-list" id="repoList"></aside>
+        <div class="git-main" id="gitMain"><div class="empty">Add a repository to get started.</div></div>
+      </div>
+    </section>
+
+    <!-- IMAGES -->
+    <section class="view" id="view-images">
+      <header class="view-head">
+        <div><h1>Images</h1><p>Generated by Nano Banana through Antigravity, on your Google sign-in. Saved to <code>Images/</code> in the vault.</p></div>
+      </header>
+      <div class="composer image-composer" id="imageComposer">
+        <div class="attachments" id="imageRefs"></div>
+        <textarea id="imagePrompt" rows="2" placeholder="Describe the image…  Drop or paste a picture to edit it instead."></textarea>
+        <div class="composer-bar">
+          <button class="icon-btn" id="imageAttachBtn" title="Add a reference image"><svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6L15.5 6"/></svg></button>
+          <input type="file" id="imageFileInput" accept="image/*" multiple hidden>
+          <div class="segmented" id="aspectSeg"></div>
+          <label class="pill select" title="How many images"><select id="imageCount"><option value="1">1 image</option><option value="2">2 images</option><option value="3">3 images</option><option value="4">4 images</option></select></label>
+          <div class="spacer"></div>
+          <button class="btn ghost danger" id="imageStopBtn" hidden>Stop</button>
+          <button class="btn primary" id="imageGoBtn"><svg viewBox="0 0 24 24"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>Generate<kbd>Ctrl ↵</kbd></button>
+        </div>
+      </div>
+      <div id="imageJob"></div>
+      <div class="gallery" id="gallery"></div>
+    </section>
+
+    <!-- USAGE -->
+    <section class="view" id="view-usage">
+      <header class="view-head">
+        <div><h1>Usage</h1><p>Tokens and reported cost per mission, read from the reports in <code>Missions/</code>.</p></div>
+        <div class="head-actions"><div class="segmented" id="usageRange"><button data-n="10">10</button><button data-n="30" class="on">30</button><button data-n="0">All</button></div></div>
+      </header>
+      <div id="usage"></div>
+    </section>
+
+    <!-- BOARD -->
+    <section class="view" id="view-board">
+      <header class="view-head">
+        <div>
+          <h1>Board</h1>
+          <p>Task notes from <code>Tasks/</code>. Drag cards between columns — the note's frontmatter updates for every agent.</p>
+        </div>
+        <div class="head-actions">
+          <input class="search" id="taskSearch" placeholder="Filter tasks…">
+          <select class="search" id="ownerFilter"><option value="">All owners</option></select>
+          <button class="btn primary" id="newTaskBtn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New task</button>
+        </div>
+      </header>
+      <div class="board" id="board"></div>
+    </section>
+
+    <!-- CONNECTORS -->
+    <section class="view" id="view-connectors">
+      <header class="view-head">
+        <div>
+          <h1>Connectors</h1>
+          <p>MCP servers each agent can use, read from its own config. Workspace connectors live in this vault's <code>.mcp.json</code>.</p>
+        </div>
+        <div class="head-actions">
+          <button class="btn ghost" id="testAllBtn"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/></svg>Check all</button>
+          <button class="btn primary" id="addConnBtn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add connector</button>
+        </div>
+      </header>
+      <div id="connectors"></div>
+    </section>
+
+    <!-- HISTORY -->
+    <section class="view" id="view-history">
+      <header class="view-head">
+        <div><h1>History</h1><p>Every mission report saved in <code>Missions/</code>.</p></div>
+        <div class="head-actions"><input class="search" id="historySearch" placeholder="Search missions…"></div>
+      </header>
+      <div class="split">
+        <div class="history-list" id="historyList"></div>
+        <article class="reader md" id="historyReader"><div class="empty">Select a mission to read its report.</div></article>
+      </div>
+    </section>
+
+    <!-- MEMORY -->
+    <section class="view" id="view-memory">
+      <header class="view-head">
+        <div><h1>Shared memory</h1><p><code>Memory.md</code> — sent to every agent on every mission.</p></div>
+        <div class="head-actions">
+          <span class="muted" id="memoryState"></span>
+          <button class="btn primary" id="saveMemoryBtn">Save</button>
+        </div>
+      </header>
+      <div class="split even">
+        <textarea id="memoryInput" class="editor" spellcheck="false"></textarea>
+        <article class="reader md" id="memoryPreview"></article>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="drop-overlay" id="dropOverlay"><div><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 16v4h16v-4"/></svg><b>Drop images to attach</b><span>PNG, JPG, WebP, GIF</span></div></div>
+<div class="toasts" id="toasts"></div>
+<div class="modal-back" id="modal" hidden></div>
+<aside class="drawer" id="drawer" hidden></aside>
+<script src="/app.js"></script>
+<script src="/features.js"></script>
+</body>
+</html>

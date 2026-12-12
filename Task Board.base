@@ -1,0 +1,31 @@
+filters:
+  and:
+    - file.inFolder("Tasks")
+    - file.ext == "md"
+properties:
+  file.name:
+    displayName: Task
+  note.status:
+    displayName: Status
+  note.owner:
+    displayName: Owner
+  note.reviewer:
+    displayName: Reviewer
+views:
+  - type: table
+    name: Open
+    filters:
+      and:
+        - status != "done"
+    order:
+      - file.name
+      - status
+      - owner
+      - reviewer
+  - type: table
+    name: All tasks
+    order:
+      - file.name
+      - status
+      - owner
+      - reviewer

@@ -1,0 +1,600 @@
+"""Local HTTP + Server-Sent Events API for the Mission Control UI. Binds to 127.0.0.1 only."""
+import json
+import mimetypes
+import os
+import queue
+import re
+import secrets
+import sys
+import threading
+import time
+import traceback
+import uuid
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
+
+from mission_photos import load_photo_bytes
+
+from . import connectors, core, gitops, images, quota, vault as notes
+
+WEB = Path(__file__).resolve().parent / "web"
+IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg")
+MAX_BODY = 60 * 1024 * 1024
+
+
+class Broker:
+    def __init__(self):
+        self.subscribers = set()
+        self.lock = threading.Lock()
+
+    def subscribe(self):
+        q = queue.Queue(maxsize=5000)
+        with self.lock:
+            self.subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q):
+        with self.lock:
+            self.subscribers.discard(q)
+
+    def publish(self, event):
+        with self.lock:
+            targets = list(self.subscribers)
+        for q in targets:
+            try:
+                q.put_nowait(event)
+            except queue.Full:
+                pass
+
+
+class App:
+    def __init__(self, vault, port):
+        self.vault = Path(vault).resolve()
+        self.port = port
+        self.token = secrets.token_urlsafe(24)
+        self.broker = Broker()
+        self.photos = {}
+        self.run = None
+        self.image_job = None
+        self.agents = []
+        self.last_seen = 0.0
+        threading.Thread(target=self.refresh_agents, daemon=True).start()
+
+    def refresh_agents(self, refresh=False):
+        self.agents = core.agent_inventory(refresh)
+        self.broker.publish({"type": "agents", "agents": self.agents})
+        return self.agents
+
+    @property
+    def busy(self):
+        return bool((self.run and self.run.state in ("running", "saving")) or
+                    (self.image_job and self.image_job.state == "running"))
+
+    @property
+    def mission_busy(self):
+        return bool(self.run and self.run.state in ("running", "saving"))
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MissionControl/1.0"
+    app: App = None  # set by make_server
+
+    def log_message(self, *args):
+        pass
+
+    # ---------- plumbing ----------
+    def send_json(self, data, status=200):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_bytes(self, body, content_type, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body_bytes(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise ValueError("That upload is too large.")
+        return self.rfile.read(length) if length else b""
+
+    def body_json(self):
+        raw = self.body_bytes()
+        return json.loads(raw.decode("utf-8")) if raw else {}
+
+    def allowed_host(self):
+        host = (self.headers.get("Host") or "").lower()
+        return host in (f"127.0.0.1:{self.app.port}", f"localhost:{self.app.port}")
+
+    def authorized(self, query):
+        token = self.headers.get("X-Token") or (query.get("t") or [""])[0]
+        return secrets.compare_digest(token, self.app.token)
+
+    def dispatch(self, method):
+        url = urlparse(self.path)
+        path, query = unquote(url.path), parse_qs(url.query)
+        if not self.allowed_host():
+            return self.send_json({"error": "Bad host"}, 403)
+        try:
+            if method == "GET" and not path.startswith(("/api/", "/vault-file")):
+                return self.static(path)
+            if path == "/api/hello":
+                return self.send_json({"app": "mission-control"})
+            if not self.authorized(query):
+                return self.send_json({"error": "Unauthorized"}, 401)
+            if path == "/vault-file":
+                return self.vault_file(query)
+            for pattern, handler_method, name in ROUTES:
+                match = re.fullmatch(pattern, path)
+                if match and handler_method == method:
+                    return getattr(self, name)(*match.groups(), query=query)
+            self.send_json({"error": "Not found"}, 404)
+        except (ValueError, FileNotFoundError, KeyError) as exc:
+            self.send_json({"error": str(exc)}, 400)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as exc:
+            traceback.print_exc()
+            try:
+                self.send_json({"error": f"{type(exc).__name__}: {exc}"}, 500)
+            except OSError:
+                pass
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+    def do_PATCH(self):
+        self.dispatch("PATCH")
+
+    def do_PUT(self):
+        self.dispatch("PUT")
+
+    def do_DELETE(self):
+        self.dispatch("DELETE")
+
+    # ---------- static ----------
+    def static(self, path):
+        name = "index.html" if path in ("/", "") else path.lstrip("/")
+        target = (WEB / name).resolve()
+        if not target.is_relative_to(WEB) or not target.is_file():
+            return self.send_json({"error": "Not found"}, 404)
+        body = target.read_bytes()
+        if name == "index.html":
+            body = body.replace(b"__TOKEN__", self.app.token.encode())
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        self.send_bytes(body, ctype)
+
+    def vault_file(self, query):
+        relative = (query.get("path") or [""])[0]
+        candidates = [relative, f"Missions/Attachments/{relative}", f"Missions/{relative}"]
+        for candidate in candidates:
+            try:
+                target = notes.inside(self.app.vault, candidate, IMAGE_TYPES)
+            except ValueError:
+                continue
+            if target.is_file():
+                return self.send_bytes(target.read_bytes(), mimetypes.guess_type(target.name)[0] or "image/png")
+        self.send_json({"error": "Not found"}, 404)
+
+    # ---------- state & events ----------
+    def api_state(self, query):
+        app = self.app
+        self.send_json({
+            "vault": str(app.vault), "vaultName": app.vault.name, "agents": app.agents or app.refresh_agents(),
+            "run": app.run.snapshot() if app.run else None,
+            "handoffs": sorted(p.name for p in (app.vault / "Tasks").glob("*.md")),
+        })
+
+    def api_refresh_agents(self, query):
+        self.send_json({"agents": self.app.refresh_agents(refresh=True)})
+
+    def api_heartbeat(self, query):
+        self.app.last_seen = time.time()
+        self.send_json({"ok": True, "busy": self.app.busy})
+
+    def api_events(self, query):
+        self.app.last_seen = time.time()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        q = self.app.broker.subscribe()
+        try:
+            self.wfile.write(b"retry: 1500\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    event = q.get(timeout=15)
+                    data = json.dumps(event, ensure_ascii=False)
+                    self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+                self.app.last_seen = time.time()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            self.app.broker.unsubscribe(q)
+
+    # ---------- photos ----------
+    def api_photo_add(self, query):
+        name = unquote(self.headers.get("X-Filename") or "photo.png")
+        raw = self.body_bytes()
+        try:
+            photo = load_photo_bytes(Path(name).name, raw)
+        except Exception as exc:
+            raise ValueError(f"{name}: could not read this image ({exc})")
+        photo_id = uuid.uuid4().hex[:10]
+        self.app.photos[photo_id] = photo
+        self.send_json({"id": photo_id, "name": photo.path.name, "size": len(photo.data)})
+
+    def api_photo_delete(self, photo_id, query):
+        self.app.photos.pop(photo_id, None)
+        self.send_json({"ok": True})
+
+    # ---------- runs ----------
+    def mission_inputs(self, data):
+        """agents: {id: {angle, model, effort}} (or {id: angle}). Returns lane options per agent."""
+        mission = (data.get("mission") or "").strip()
+        lanes = {}
+        for aid, value in (data.get("agents") or {}).items():
+            if aid not in core.AGENTS:
+                continue
+            value = value if isinstance(value, dict) else {"angle": value}
+            lanes[aid] = {"angle": (value.get("angle") or "").strip() or "Assess the mission independently",
+                          "model": (value.get("model") or "").strip(), "effort": (value.get("effort") or "").strip()}
+        if not mission or not lanes:
+            raise ValueError("Enter a mission and choose at least one agent.")
+        handoff_name = data.get("handoff") or None
+        photos = [self.app.photos[pid] for pid in data.get("photos", []) if pid in self.app.photos]
+        return mission, handoff_name, lanes, photos
+
+    def run_options(self, data):
+        repo = data.get("repo") or None
+        if repo:
+            repo = str(gitops.checked(self.app.vault, repo))
+        synth = data.get("synth") or None
+        if synth and synth.get("agent") not in core.AGENTS:
+            synth = None
+        budget = float(data["budget"]) if data.get("budget") not in (None, "", 0) else None
+        if budget is not None and not 0 < budget <= 100:
+            raise ValueError("Set a budget between $0.01 and $100.")
+        minutes = int(data["minutes"]) if data.get("minutes") else None
+        if minutes is not None and not 1 <= minutes <= 120:
+            raise ValueError("Set a time limit between 1 and 120 minutes.")
+        return {"repo": repo, "synth": synth, "budget": budget, "minutes": minutes}
+
+    def start_run(self, data, on_finish=None):
+        app = self.app
+        if app.mission_busy:
+            raise ValueError("A mission is already running. Stop it first.")
+        mission, handoff_name, lanes, photos = self.mission_inputs(data)
+        options = self.run_options(data)
+        servers = connectors.resolve(app.vault, data.get("connectors") or [])
+        memory = notes.read_memory(app.vault)
+        handoff = notes.read_text(notes.inside(app.vault, Path("Tasks") / handoff_name)) if handoff_name else None
+        app.run = core.Run(app.broker, app.vault, mission, handoff_name, lanes, photos, memory, handoff, servers,
+                           on_finish=on_finish, **options)
+        app.run.start()
+        return app.run
+
+    def api_run(self, query):
+        self.send_json(self.start_run(self.body_json()).snapshot())
+
+    def api_task_run(self, name, query):
+        """Board 'Run': send the task to its owner agent; move the card to review when the reply comes back."""
+        app = self.app
+        data = self.body_json()
+        task = notes.read_task(app.vault, name)
+        owner = (task["meta"].get("owner") or "").strip().lower()
+        owner = {"claude code": "claude", "claude-code": "claude", "agy": "antigravity", "github copilot": "copilot",
+                 "github-copilot": "copilot"}.get(owner, owner)
+        if owner not in core.AGENTS:
+            raise ValueError("Set the task's owner to codex, claude, antigravity or copilot first.")
+        goal = notes.section(task["body"], "Goal") or task["title"]
+        scope = notes.section(task["body"], "Scope")
+        mission = f"{task['title']}\n\n{goal}" + (f"\n\nScope:\n{scope}" if scope else "")
+        lane = dict(data.get("lane") or {})
+        lane.setdefault("angle", "Complete this task and report what you did, what you verified and the next action")
+        payload = {**data, "mission": mission, "handoff": name, "agents": {owner: lane}}
+
+        def on_finish(run):
+            lane_state = run.lanes[owner]["status"]
+            line = f"{time.strftime('%Y-%m-%d %H:%M')} · {core.AGENTS[owner]['name']} · {lane_state}"
+            if run.report:
+                line += f" · [[Missions/{Path(run.report).stem}]]"
+            notes.log_task_run(app.vault, name, line, status="review" if lane_state == "Done" else None)
+            app.broker.publish({"type": "tasks"})
+
+        notes.update_task(app.vault, name, {"status": "in-progress"})
+        run = self.start_run(payload, on_finish=on_finish)
+        app.broker.publish({"type": "tasks"})
+        self.send_json(run.snapshot())
+
+    def api_prepare(self, query):
+        mission, handoff_name, lanes, photos = self.mission_inputs(self.body_json())
+        assignments = {aid: lane["angle"] for aid, lane in lanes.items()}
+        prompts = core.prepare_prompts(mission, handoff_name, assignments, photos)
+        lanes = {aid: {**lanes[aid], "status": "Ready to paste", "output": text} for aid, text in prompts.items()}
+        report = core.save_report(self.app.vault, mission, handoff_name, lanes, photos, prepared=True)
+        self.send_json({"report": report.name, "prompts": prompts})
+
+    def api_stop(self, query):
+        if self.app.run:
+            self.app.run.stop.set()
+        self.send_json({"ok": True})
+
+    # ---------- tasks ----------
+    def api_tasks(self, query):
+        self.send_json({"tasks": notes.list_tasks(self.app.vault), "columns": notes.COLUMNS})
+
+    def api_task_create(self, query):
+        data = self.body_json()
+        title = (data.get("title") or "").strip()
+        if not title:
+            raise ValueError("Give the task a title.")
+        name = notes.create_task(self.app.vault, title, data.get("goal", "").strip(), data.get("owner") or "unassigned",
+                                 data.get("reviewer") or "unassigned", data.get("status") or "ready",
+                                 data.get("scope", "").strip())
+        self.send_json(notes.read_task(self.app.vault, name))
+
+    def api_task_get(self, name, query):
+        self.send_json(notes.read_task(self.app.vault, name))
+
+    def api_task_update(self, name, query):
+        self.send_json(notes.update_task(self.app.vault, name, self.body_json()))
+
+    # ---------- missions & memory ----------
+    def api_missions(self, query):
+        self.send_json({"missions": notes.list_missions(self.app.vault)})
+
+    def api_mission_get(self, name, query):
+        self.send_json(notes.read_mission(self.app.vault, name))
+
+    def api_memory_get(self, query):
+        self.send_json({"text": notes.read_memory(self.app.vault)})
+
+    def api_memory_put(self, query):
+        notes.write_memory(self.app.vault, self.body_json().get("text", ""))
+        self.send_json({"ok": True})
+
+    # ---------- connectors ----------
+    def api_connectors(self, query):
+        self.send_json(connectors.inventory(self.app.vault))
+
+    def api_connector_add(self, query):
+        data = self.body_json()
+        connectors.add_workspace(self.app.vault, data.get("name", ""), data)
+        self.send_json(connectors.inventory(self.app.vault))
+
+    def api_connector_delete(self, name, query):
+        connectors.remove_workspace(self.app.vault, name)
+        self.send_json(connectors.inventory(self.app.vault))
+
+    def api_connector_test(self, query):
+        self.send_json(connectors.test(self.app.vault, self.body_json().get("id", "")))
+
+    # ---------- git ----------
+    def repo_arg(self, query, data=None):
+        repo = (data or {}).get("repo") or (query.get("repo") or [""])[0]
+        if not repo:
+            raise ValueError("Choose a repository.")
+        return gitops.checked(self.app.vault, repo)
+
+    def api_git_repos(self, query):
+        self.send_json({"repos": gitops.list_repos(self.app.vault), "gh": gitops.gh_available()})
+
+    def api_git_repo_add(self, query):
+        try:
+            self.send_json({"repos": gitops.add_repo(self.app.vault, self.body_json().get("path", ""))})
+        except gitops.GitError as exc:
+            raise ValueError(str(exc))
+
+    def api_git_repo_remove(self, query):
+        self.send_json({"repos": gitops.remove_repo(self.app.vault, self.body_json().get("path", ""))})
+
+    def api_git_discover(self, query):
+        known = {r["path"] for r in gitops.list_repos(self.app.vault)}
+        self.send_json({"found": [p for p in gitops.discover() if p not in known]})
+
+    def api_git_status(self, query):
+        repo = self.repo_arg(query)
+        self.send_json({**gitops.status(repo), "log": gitops.log(repo, 40), "branches": gitops.branches(repo),
+                        "worktrees": gitops.worktrees(repo)})
+
+    def api_git_log(self, query):
+        ref = (query.get("ref") or ["HEAD"])[0]
+        if ref.startswith("-"):
+            raise ValueError("Bad ref")
+        self.send_json({"log": gitops.log(self.repo_arg(query), 100, ref)})
+
+    def api_git_diff(self, query):
+        repo = self.repo_arg(query)
+        q = lambda k: (query.get(k) or [""])[0]
+        if q("sha"):
+            text = gitops.commit_diff(repo, q("sha"))
+        elif q("branch"):
+            base, branch = q("base") or "HEAD", q("branch")
+            if base.startswith("-") or branch.startswith("-"):
+                raise ValueError("Bad ref")
+            text = gitops.range_diff(repo, base, branch)
+        else:
+            text = gitops.file_diff(repo, q("path"), staged=q("staged") == "1", untracked=q("untracked") == "1")
+        self.send_json({"diff": text})
+
+    def api_git_action(self, query):
+        data = self.body_json()
+        repo = self.repo_arg(query, data)
+        action, paths = data.get("action"), data.get("paths") or []
+        try:
+            result = {"ok": True}
+            if action == "stage":
+                gitops.stage(repo, paths)
+            elif action == "unstage":
+                gitops.unstage(repo, paths)
+            elif action == "discard":
+                gitops.discard(repo, paths, untracked=bool(data.get("untracked")))
+            elif action == "commit":
+                result["output"] = gitops.commit(repo, data.get("message", ""), stage_all=bool(data.get("all")))
+            elif action == "checkout":
+                result["output"] = gitops.checkout(repo, data.get("branch", ""), create=bool(data.get("create")))
+            elif action == "fetch":
+                result["output"] = gitops.fetch(repo)
+            elif action == "pull":
+                result["output"] = gitops.pull(repo)
+            elif action == "push":
+                result["output"] = gitops.push(repo, data.get("branch") or None)
+            elif action == "merge":
+                result["output"] = gitops.merge_branch(repo, data["branch"], data.get("message") or f"Merge {data['branch']}")
+            elif action == "remove-worktree":
+                target = Path(data["path"]).resolve()
+                if not target.is_relative_to(gitops.mission_worktree_root(self.app.vault).resolve()):
+                    raise ValueError("Only Mission Control worktrees can be removed here.")
+                gitops.remove_agent_worktree(repo, str(target), data.get("branch", ""))
+            elif action == "pr":
+                status = gitops.status(repo)
+                result.update(gitops.open_pull_request(repo, data.get("branch") or status["branch"],
+                                                       data.get("base") or "main", data.get("title") or "Mission Control changes",
+                                                       data.get("body") or ""))
+            elif action == "issue":
+                result.update(gitops.open_issue(repo, data.get("title") or "From Mission Control"))
+            elif action in ("editor", "folder"):
+                target = gitops.checked(self.app.vault, data["path"]) if data.get("path") else repo
+                gitops.open_in_editor(target) if action == "editor" else os.startfile(target)
+            else:
+                raise ValueError(f"Unknown git action: {action}")
+        except gitops.GitError as exc:
+            raise ValueError(str(exc))
+        self.send_json(result)
+
+    # ---------- usage ----------
+    def api_usage_history(self, query):
+        self.send_json({"history": notes.usage_history(self.app.vault)})
+
+    def api_quota(self, query):
+        self.send_json(quota.snapshot())
+
+    # ---------- images ----------
+    def api_images(self, query):
+        job = self.app.image_job
+        self.send_json({"gallery": images.gallery(self.app.vault), "job": job.snapshot() if job else None,
+                        "aspects": list(images.ASPECTS)})
+
+    def api_image_generate(self, query):
+        app = self.app
+        if app.image_job and app.image_job.state == "running":
+            raise ValueError("An image is already being generated.")
+        data = self.body_json()
+        prompt = (data.get("prompt") or "").strip()
+        if not prompt:
+            raise ValueError("Describe the image you want.")
+        photos = [app.photos[pid] for pid in data.get("photos", []) if pid in app.photos]
+        app.image_job = images.ImageJob(app.broker, app.vault, prompt, data.get("count") or 1,
+                                        data.get("aspect") or "square", data.get("model") or None, photos)
+        app.image_job.start()
+        self.send_json(app.image_job.snapshot())
+
+    def api_image_stop(self, query):
+        if self.app.image_job:
+            self.app.image_job.stop.set()
+        self.send_json({"ok": True})
+
+    def api_image_delete(self, query):
+        self.send_json({"gallery": images.delete(self.app.vault, self.body_json().get("file", ""))})
+
+    def api_image_attach(self, query):
+        """Turn a gallery image into a composer attachment."""
+        target = notes.inside(self.app.vault, self.body_json().get("file", ""), IMAGE_TYPES)
+        photo = load_photo_bytes(target.name, target.read_bytes())
+        photo_id = uuid.uuid4().hex[:10]
+        self.app.photos[photo_id] = photo
+        self.send_json({"id": photo_id, "name": photo.path.name, "size": len(photo.data)})
+
+    # ---------- open in other apps ----------
+    def api_open(self, query):
+        data = self.body_json()
+        vault = self.app.vault
+        if data.get("target") == "folder":
+            os.startfile(vault)
+        elif data.get("target") == "vault":
+            webbrowser.open("obsidian://open?" + urlencode({"path": str(vault / "Start Here.md")}, quote_via=quote))
+        else:
+            note = notes.inside(vault, data.get("path", ""))
+            webbrowser.open("obsidian://open?" + urlencode({"path": str(note)}, quote_via=quote))
+        self.send_json({"ok": True})
+
+
+ROUTES = [
+    (r"/api/state", "GET", "api_state"),
+    (r"/api/agents/refresh", "POST", "api_refresh_agents"),
+    (r"/api/heartbeat", "POST", "api_heartbeat"),
+    (r"/api/events", "GET", "api_events"),
+    (r"/api/photos", "POST", "api_photo_add"),
+    (r"/api/photos/([\w]+)", "DELETE", "api_photo_delete"),
+    (r"/api/run", "POST", "api_run"),
+    (r"/api/prepare", "POST", "api_prepare"),
+    (r"/api/stop", "POST", "api_stop"),
+    (r"/api/tasks", "GET", "api_tasks"),
+    (r"/api/tasks", "POST", "api_task_create"),
+    (r"/api/tasks/([^/]+\.md)", "GET", "api_task_get"),
+    (r"/api/tasks/([^/]+\.md)", "PATCH", "api_task_update"),
+    (r"/api/missions", "GET", "api_missions"),
+    (r"/api/missions/([^/]+\.md)", "GET", "api_mission_get"),
+    (r"/api/memory", "GET", "api_memory_get"),
+    (r"/api/memory", "PUT", "api_memory_put"),
+    (r"/api/connectors", "GET", "api_connectors"),
+    (r"/api/connectors", "POST", "api_connector_add"),
+    (r"/api/connectors/([^/]+)", "DELETE", "api_connector_delete"),
+    (r"/api/connectors/test", "POST", "api_connector_test"),
+    (r"/api/open", "POST", "api_open"),
+    (r"/api/tasks/([^/]+\.md)/run", "POST", "api_task_run"),
+    (r"/api/git/repos", "GET", "api_git_repos"),
+    (r"/api/git/repos", "POST", "api_git_repo_add"),
+    (r"/api/git/repos/remove", "POST", "api_git_repo_remove"),
+    (r"/api/git/discover", "GET", "api_git_discover"),
+    (r"/api/git/status", "GET", "api_git_status"),
+    (r"/api/git/log", "GET", "api_git_log"),
+    (r"/api/git/diff", "GET", "api_git_diff"),
+    (r"/api/git/action", "POST", "api_git_action"),
+    (r"/api/usage/history", "GET", "api_usage_history"),
+    (r"/api/usage/quota", "GET", "api_quota"),
+    (r"/api/images", "GET", "api_images"),
+    (r"/api/images", "POST", "api_image_generate"),
+    (r"/api/images/stop", "POST", "api_image_stop"),
+    (r"/api/images/delete", "POST", "api_image_delete"),
+    (r"/api/images/attach", "POST", "api_image_attach"),
+]
+
+
+class QuietServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return  # the window closed or reloaded mid-request
+        super().handle_error(request, client_address)
+
+
+def make_server(vault, port):
+    app = App(vault, port)
+    handler = type("BoundHandler", (Handler,), {"app": app})
+    server = QuietServer(("127.0.0.1", port), handler)
+    server.daemon_threads = True
+    return server, app

@@ -259,7 +259,7 @@ function ownerChip(owner) {
 
 /* ---------------- navigation ---------------- */
 function setView(name) {
-  $$("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+  $$("#nav button, #profileBtn").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
   store.set("view", name);
   if (name === "board") loadTasks();
@@ -269,6 +269,8 @@ function setView(name) {
   if (name === "git") loadRepos();
   if (name === "images") loadImages();
   if (name === "usage") loadUsage();
+  if (name === "projects" && typeof loadProjects === "function") loadProjects();
+  if (name === "profile" && typeof loadProfile === "function") loadProfile();
 }
 
 /* ---------------- sidebar agents ---------------- */
@@ -551,6 +553,8 @@ function handleEvent(ev) {
     onImageEvent(ev.job);
   } else if (ev.type === "tasks") {
     loadTasks();
+  } else if (ev.type === "projects") {
+    if (typeof loadProjects === "function" && !S.pj?.dirty) loadProjects();
   } else if (ev.type === "lane" && ev.agent === "synthesis") {
     if (!S.run || S.run.id !== ev.run) return refreshSoon();
     onSynthesisEvent(ev);
@@ -586,6 +590,7 @@ async function loadState() {
     S.agents = st.agents;
     S.run = st.run;
     $("#vaultName").textContent = st.vaultName;
+    S.vault = st.vault;
     updateHandoffs(st.handoffs);
     renderAgentStatus(); renderToggles(); renderRun();
   } catch (e) { toast(e.message, "error"); }

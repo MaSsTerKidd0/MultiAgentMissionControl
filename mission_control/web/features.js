@@ -34,6 +34,7 @@ const relTime = (iso) => {
 function runExtras() {
   const o = S.runOpts;
   return {
+    project: S.projectSel || null,
     repo: S.repoSel || null,
     synth: o.synth ? { agent: o.synthAgent || "claude", model: modelOf(o.synthAgent || "claude") } : null,
     budget: o.budget ? Number(o.budget) : null,
@@ -77,7 +78,7 @@ function renderSynthesis() {
   const live = isLive(s.status);
   const a = agentById(s.agent);
   box.innerHTML = `
-    <article class="lane synth" style="--agent:${SERIES[3].color}">
+    <article class="lane synth" style="--agent:${SERIES.find((x) => x.id === "synthesis").color}">
       <header>
         <span class="avatar">Σ</span>
         <div class="lane-title"><b>Synthesis</b><small>Merged by ${esc(a?.name || s.agent)}${s.model ? ` · ${esc(s.model)}` : ""}</small></div>
@@ -666,13 +667,13 @@ function chartHover(e) {
 }
 
 /* ================= board → mission ================= */
-async function runTask(file) {
+async function runTask(file, override = {}) {
   const task = S.tasks.find((t) => t.file === file);
   const agent = agentByOwner(task?.owner);
   if (!agent) { toast("Set the task's owner to an agent first", "error"); return; }
   if (runActive()) { toast("A mission is already running", "error"); return; }
   try {
-    const extras = runExtras();
+    const extras = { ...runExtras(), ...override };  // a project's Run uses the project's repository
     S.run = await api(`/api/tasks/${encodeURIComponent(file)}/run`, { body: { lane: { model: modelOf(agent.id), effort: effortOf(agent.id) },
       repo: extras.repo, budget: extras.budget, minutes: extras.minutes } });
     renderRun();

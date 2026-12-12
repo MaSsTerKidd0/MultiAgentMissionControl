@@ -16,6 +16,7 @@
       <div><b>Mission Control</b><small id="vaultName">Agent Workspace</small></div>
     </div>
     <nav id="nav">
+      <button data-view="projects"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 13h6"/></svg>Projects<span class="nav-count" id="projectCount"></span></button>
       <button data-view="mission" class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg>Mission<span class="nav-badge" id="runBadge" hidden></span></button>
       <button data-view="board"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>Board<span class="nav-count" id="taskCount"></span></button>
       <button data-view="git"><svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.2v9.6M18 10.2c0 4-6 3-11 6.5"/></svg>Git<span class="nav-count" id="gitCount"></span></button>
@@ -31,6 +32,11 @@
       <button class="side-btn" id="openVault"><svg viewBox="0 0 24 24"><path d="M12 2 4 7v10l8 5 8-5V7z"/><path d="m12 2 0 20M4 7l16 10M20 7 4 17" opacity=".35"/></svg>Open vault in Obsidian</button>
       <button class="side-btn" id="openFolder"><svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>Open folder</button>
       <button class="side-btn" id="themeToggle"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/></svg><span>Light mode</span></button>
+      <button class="side-profile" id="profileBtn" data-view="profile" title="Profile: settings, connections and models">
+        <span class="me-avatar" id="profileAvatar"></span>
+        <div><b id="profileName">Profile</b><small>Settings · connections · models</small></div>
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
     </div>
   </aside>
 
@@ -50,6 +56,10 @@
         <div class="composer-bar">
           <button class="icon-btn" id="attachBtn" title="Attach images"><svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6L15.5 6"/></svg></button>
           <input type="file" id="fileInput" accept="image/*" multiple hidden>
+          <label class="pill select" id="projectPill" title="Start from a project: its state, next step and recent outcomes go to every agent, and the result is logged back to it">
+            <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            <select id="projectSelect"></select>
+          </label>
           <label class="pill select" title="Attach a task note as handoff context">
             <svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h4"/></svg>
             <select id="handoffSelect"></select>
@@ -92,6 +102,31 @@
 
       <div class="lanes" id="lanes"></div>
       <div id="synthesis"></div>
+    </section>
+
+    <!-- PROFILE -->
+    <section class="view" id="view-profile">
+      <header class="view-head">
+        <div><h1>Profile</h1><p>Your settings, the accounts Mission Control uses, and the models each agent can pick.</p></div>
+      </header>
+      <div class="tabs pf-tabs" id="profileTabs">
+        <button data-pf-tab="settings" class="on">Settings</button>
+        <button data-pf-tab="connections">Connections</button>
+        <button data-pf-tab="models">Models</button>
+      </div>
+      <div class="pf-body" id="profileBody"></div>
+    </section>
+
+    <!-- PROJECTS -->
+    <section class="view" id="view-projects">
+      <header class="view-head">
+        <div><h1>Projects</h1><p>Each project remembers where it stands, so the next mission starts from the right point. Notes live in <code>Projects/</code>.</p></div>
+        <div class="head-actions"><button class="btn primary" id="newProjectBtn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New project</button></div>
+      </header>
+      <div class="pj-layout">
+        <aside class="pj-list" id="projectList"></aside>
+        <div class="pj-main" id="projectMain"><div class="empty">Create a project to get started.</div></div>
+      </div>
     </section>
 
     <!-- GIT -->
@@ -203,5 +238,7 @@
 <aside class="drawer" id="drawer" hidden></aside>
 <script src="/app.js"></script>
 <script src="/features.js"></script>
+<script src="/projects.js"></script>
+<script src="/profile.js"></script>
 </body>
 </html>

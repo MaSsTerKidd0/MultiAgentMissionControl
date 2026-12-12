@@ -169,10 +169,13 @@ def _sum_key(value, key):
 
 
 def agent_inventory(refresh=False):
+    from . import settings  # imports core, so not at module level
     result = []
     for agent_id, spec in AGENTS.items():
         exe = agent_executable(spec["command"])
         models, default, effort = agent_models(agent_id, exe, refresh) if exe else ([], "", "")
+        if exe:
+            models = settings.merge_models(agent_id, models)
         result.append({
             "id": agent_id, "name": spec["name"], "command": spec["command"], "angle": spec["angle"],
             "buildAngle": spec["build_angle"],
@@ -311,7 +314,7 @@ def build_payload(mission, angle, memory, handoff, photos, servers=(), workspace
         intro = PROMPT_WITH_CONNECTORS.format(names=names) if servers else PROMPT
     payload = f"{intro}\n\n# Mission\n\n{mission}\n\n## Your assignment\n\n{angle}\n\n# Shared memory\n\n{memory}"
     if handoff is not None:
-        payload += f"\n\n# Handoff note\n\n{handoff}"
+        payload += f"\n\n# Project and handoff context\n\n{handoff}"
     if photos:
         names = ", ".join(photo.path.name for photo in photos)
         payload += f"\n\n# Photos\n\n{names}\nUse the attached images when relevant to the mission."
@@ -662,8 +665,9 @@ class Run:
     """One mission fanned out to several agents. Publishes every change through broker.publish."""
 
     def __init__(self, broker, vault, mission, handoff_name, lanes, photos, memory, handoff, servers=(),
-                 repo=None, synth=None, budget=None, minutes=None, on_finish=None):
+                 repo=None, synth=None, budget=None, minutes=None, on_finish=None, project=None):
         self.id = uuid.uuid4().hex[:8]
+        self.project = project            # {"file", "name"} when started from a project
         self.repo = repo                  # build mission: each agent edits its own worktree of this repo
         self.synth = synth                # {"agent", "model"} merges the answers when lanes finish
         self.budget = budget              # USD cap per agent (Claude enforces it)
@@ -694,6 +698,7 @@ class Run:
         with self.lock:
             return {"id": self.id, "state": self.state, "mission": self.mission, "report": self.report,
                     "started": self.started, "handoff": self.handoff_name, "repo": self.repo,
+                    "project": self.project,
                     "budget": self.budget, "minutes": self.timeout // 60,
                     "photos": [p.path.name for p in self.photos], "connectors": [s["label"] for s in self.servers],
                     "synthesis": json.loads(json.dumps(self.synthesis)),
@@ -806,7 +811,7 @@ class Run:
         try:
             report = save_report(self.vault, self.mission, self.handoff_name, self.lanes, self.photos,
                                  connectors=[s["label"] for s in self.servers], synthesis=self.synthesis,
-                                 repo=self.repo)
+                                 repo=self.repo, project=self.project)
             report_name = report.name
         except OSError as exc:
             report_name = None
@@ -835,7 +840,7 @@ def save_attachments(vault, photos, stamp):
 
 
 def save_report(vault, mission, handoff_name, lanes, photos=(), prepared=False, connectors=(), synthesis=None,
-                repo=None):
+                repo=None, project=None):
     folder = vault / "Missions"
     folder.mkdir(exist_ok=True)
     now = dt.datetime.now().astimezone()
@@ -856,8 +861,11 @@ def save_report(vault, mission, handoff_name, lanes, photos=(), prepared=False, 
               + (f"cost_usd: {sum(costs):.4f}\n" if costs else "")
               + (f"connectors: [{', '.join(connectors)}]\n" if connectors else "")
               + (f"repo: {json.dumps(str(repo), ensure_ascii=False)}\n" if repo else "")
+              + (f"project: {json.dumps(Path(project['file']).stem, ensure_ascii=False)}\n" if project else "")
               + "---\n")
     sections = [f"{header}# Mission report\n\n{mission}"]
+    if project:
+        sections.append(f"Project: [[Projects/{Path(project['file']).stem}|{project['name']}]]")
     if handoff_name:
         sections.append(f"Context note: [[Tasks/{Path(handoff_name).stem}]]")
     if repo:

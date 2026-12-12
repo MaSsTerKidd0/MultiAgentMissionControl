@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 from mission_photos import load_photo_bytes
 
-from . import connectors, core, gitops, images, quota, vault as notes
+from . import connectors, core, gitops, images, projects, quota, settings, vault as notes
 
 WEB = Path(__file__).resolve().parent / "web"
 IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg")
@@ -260,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
             value = value if isinstance(value, dict) else {"angle": value}
             lanes[aid] = {"angle": (value.get("angle") or "").strip() or "Assess the mission independently",
                           "model": (value.get("model") or "").strip(), "effort": (value.get("effort") or "").strip()}
+            if lanes[aid]["model"].startswith("-") or lanes[aid]["effort"].startswith("-"):
+                raise ValueError("A model or effort can't start with '-'.")  # it would read as a CLI flag
         if not mission or not lanes:
             raise ValueError("Enter a mission and choose at least one agent.")
         handoff_name = data.get("handoff") or None
@@ -290,8 +292,26 @@ class Handler(BaseHTTPRequestHandler):
         servers = connectors.resolve(app.vault, data.get("connectors") or [])
         memory = notes.read_memory(app.vault)
         handoff = notes.read_text(notes.inside(app.vault, Path("Tasks") / handoff_name)) if handoff_name else None
+        project = None
+        if data.get("project"):
+            # The project's brief (state, next step, recent outcomes, open tasks) goes to every agent, and the
+            # finished mission is logged back to the project note so the next one starts from here.
+            info, brief = projects.context(app.vault, data["project"])
+            project = {"file": info["file"], "name": info["name"]}
+            handoff = brief + (f"\n\n# Task handoff note\n\n{handoff}" if handoff else "")
+            task_finish = on_finish
+
+            def on_finish(run, task_finish=task_finish):
+                if task_finish:
+                    task_finish(run)
+                states = ", ".join(f"{core.AGENTS[a]['name']} {l['status']}" for a, l in run.lanes.items())
+                line = f"{time.strftime('%Y-%m-%d %H:%M')} · {run.mission.splitlines()[0][:90]} · {states}"
+                if run.report:
+                    line += f" · [[Missions/{Path(run.report).stem}]]"
+                projects.log_run(app.vault, project["file"], line, run.report)
+                app.broker.publish({"type": "projects"})
         app.run = core.Run(app.broker, app.vault, mission, handoff_name, lanes, photos, memory, handoff, servers,
-                           on_finish=on_finish, **options)
+                           on_finish=on_finish, project=project, **options)
         app.run.start()
         return app.run
 
@@ -314,6 +334,9 @@ class Handler(BaseHTTPRequestHandler):
         lane = dict(data.get("lane") or {})
         lane.setdefault("angle", "Complete this task and report what you did, what you verified and the next action")
         payload = {**data, "mission": mission, "handoff": name, "agents": {owner: lane}}
+        project_stem = task["meta"].get("project")
+        if project_stem and (app.vault / projects.FOLDER / f"{project_stem}.md").is_file():
+            payload["project"] = f"{project_stem}.md"  # the task's project brief comes along
 
         def on_finish(run):
             lane_state = run.lanes[owner]["status"]
@@ -352,7 +375,9 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Give the task a title.")
         name = notes.create_task(self.app.vault, title, data.get("goal", "").strip(), data.get("owner") or "unassigned",
                                  data.get("reviewer") or "unassigned", data.get("status") or "ready",
-                                 data.get("scope", "").strip())
+                                 data.get("scope", "").strip(), (data.get("project") or "").strip())
+        if data.get("project"):
+            self.app.broker.publish({"type": "projects"})
         self.send_json(notes.read_task(self.app.vault, name))
 
     def api_task_get(self, name, query):
@@ -360,6 +385,66 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_task_update(self, name, query):
         self.send_json(notes.update_task(self.app.vault, name, self.body_json()))
+
+    # ---------- profile: settings, connections, models ----------
+    def api_settings(self, query):
+        self.send_json(settings.public())
+
+    def api_settings_update(self, query):
+        self.send_json(settings.update_profile(self.body_json().get("profile") or {}))
+
+    def api_model_add(self, query):
+        data = self.body_json()
+        result = settings.add_model(data.get("agent", ""), data.get("id", ""), data.get("label", ""))
+        self.app.refresh_agents()
+        self.send_json(result)
+
+    def api_model_remove(self, query):
+        data = self.body_json()
+        result = settings.remove_model(data.get("agent", ""), data.get("id", ""))
+        self.app.refresh_agents()
+        self.send_json(result)
+
+    def api_connections(self, query):
+        app = self.app
+        self.send_json(settings.connections(app.vault, app.agents or app.refresh_agents(),
+                                            refresh=query.get("refresh") == "1"))
+
+    def api_sign_in(self, query):
+        settings.open_sign_in(self.body_json().get("agent", ""), self.app.agents or self.app.refresh_agents())
+        self.send_json({"ok": True})
+
+    # ---------- projects ----------
+    def api_projects(self, query):
+        self.send_json({"projects": projects.list_projects(self.app.vault)})
+
+    def api_project_create(self, query):
+        data = self.body_json()
+        repo = data.get("repo") or ""
+        if repo:
+            repo = str(gitops.checked(self.app.vault, repo))
+        agents = [a for a in data.get("agents") or [] if a in core.AGENTS]
+        name = projects.create_project(self.app.vault, data.get("name", ""), data.get("summary", ""),
+                                       data.get("next", ""), repo, agents, data.get("mode"))
+        self.app.broker.publish({"type": "projects"})
+        self.send_json(projects.read_project(self.app.vault, name))
+
+    def api_project_get(self, name, query):
+        self.send_json(projects.read_project(self.app.vault, name))
+
+    def api_project_update(self, name, query):
+        data = self.body_json()
+        if data.get("repo"):
+            data["repo"] = str(gitops.checked(self.app.vault, data["repo"]))
+        if "agents" in data:
+            data["agents"] = [a for a in data["agents"] or [] if a in core.AGENTS]
+        project = projects.update_project(self.app.vault, name, data)
+        self.app.broker.publish({"type": "projects"})
+        self.send_json(project)
+
+    def api_project_context(self, name, query):
+        _, brief = projects.context(self.app.vault, name)
+        self.send_json({"context": brief})
 
     # ---------- missions & memory ----------
     def api_missions(self, query):
@@ -555,6 +640,17 @@ ROUTES = [
     (r"/api/tasks", "POST", "api_task_create"),
     (r"/api/tasks/([^/]+\.md)", "GET", "api_task_get"),
     (r"/api/tasks/([^/]+\.md)", "PATCH", "api_task_update"),
+    (r"/api/settings", "GET", "api_settings"),
+    (r"/api/settings", "PATCH", "api_settings_update"),
+    (r"/api/settings/models", "POST", "api_model_add"),
+    (r"/api/settings/models/remove", "POST", "api_model_remove"),
+    (r"/api/connections", "GET", "api_connections"),
+    (r"/api/connections/sign-in", "POST", "api_sign_in"),
+    (r"/api/projects", "GET", "api_projects"),
+    (r"/api/projects", "POST", "api_project_create"),
+    (r"/api/projects/([^/]+\.md)", "GET", "api_project_get"),
+    (r"/api/projects/([^/]+\.md)", "PATCH", "api_project_update"),
+    (r"/api/projects/([^/]+\.md)/context", "GET", "api_project_context"),
     (r"/api/missions", "GET", "api_missions"),
     (r"/api/missions/([^/]+\.md)", "GET", "api_mission_get"),
     (r"/api/memory", "GET", "api_memory_get"),

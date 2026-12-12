@@ -30,7 +30,13 @@ def split_frontmatter(text):
             for line in lines[1:end]:
                 if ":" in line and not line.startswith((" ", "\t", "-")):
                     key, value = line.split(":", 1)
-                    meta[key.strip()] = value.strip().strip('"').strip("'")
+                    value = value.strip()
+                    if len(value) > 1 and value[0] == value[-1] == '"':
+                        try:  # written by yaml_value / json.dumps: undo the escaping (Windows paths)
+                            value = json.loads(value)
+                        except ValueError:
+                            value = value[1:-1]
+                    meta[key.strip()] = value.strip('"').strip("'")
             return meta, lines[1:end], "".join(lines[end + 1:])
     return {}, [], text
 
@@ -90,7 +96,7 @@ def list_tasks(vault):
             "file": path.name, "title": title_of(body, path.stem), "goal": goal,
             "status": normalize_status(meta.get("status")), "rawStatus": meta.get("status", ""),
             "owner": meta.get("owner", "unassigned"), "reviewer": meta.get("reviewer", "unassigned"),
-            "priority": meta.get("priority", ""), "modified": path.stat().st_mtime,
+            "priority": meta.get("priority", ""), "project": meta.get("project", ""), "modified": path.stat().st_mtime,
         })
     return tasks
 
@@ -103,13 +109,14 @@ def read_task(vault, name):
 
 
 def update_task(vault, name, fields):
-    allowed = {k: v for k, v in fields.items() if k in {"status", "owner", "reviewer", "priority"}}
+    allowed = {k: v for k, v in fields.items() if k in {"status", "owner", "reviewer", "priority", "project"}}
     path = inside(vault, Path("Tasks") / name)
     path.write_text(set_frontmatter(read_text(path), allowed), encoding="utf-8")
     return read_task(vault, name)
 
 
-def create_task(vault, title, goal="", owner="unassigned", reviewer="unassigned", status="ready", scope=""):
+def create_task(vault, title, goal="", owner="unassigned", reviewer="unassigned", status="ready", scope="",
+                project=""):
     folder = vault / "Tasks"
     folder.mkdir(exist_ok=True)
     numbers = [int(m.group(1)) for p in folder.glob("*.md") if (m := re.match(r"(\d+)-", p.name))]
@@ -127,7 +134,8 @@ def create_task(vault, title, goal="", owner="unassigned", reviewer="unassigned"
                           count=1, flags=re.M | re.S)
     else:
         text = f"---\n---\n# {title}\n\n## Goal\n\n{goal}\n\n## Scope\n\n{scope}\n\n## Handoff\n\n## Review\n"
-    text = set_frontmatter(text, {"status": status, "owner": owner, "reviewer": reviewer})
+    text = set_frontmatter(text, {"status": status, "owner": owner, "reviewer": reviewer,
+                                  **({"project": project} if project else {})})
     path.write_text(text, encoding="utf-8")
     return path.name
 
@@ -145,12 +153,13 @@ def list_missions(vault, limit=200):
         except OSError:
             continue
         intro = body.split("# Mission report", 1)[-1].strip()
-        summary = re.split(r"\n(?=#|Context note:|Photo references:)", intro, maxsplit=1)[0].strip()
+        summary = re.split(r"\n(?=#|Context note:|Photo references:|Project:)", intro, maxsplit=1)[0].strip()
         agents = re.findall(r"^##\s+(.+?)\s*\n(?:(?!#).*\n)*?\*\*Status:\*\*\s*([^\n·]+)", body, re.M)
         missions.append({
             "file": path.name, "modified": path.stat().st_mtime, "summary": re.sub(r"\s+", " ", summary)[:260],
             "agents": [{"name": n.strip(), "status": s.strip()} for n, s in agents],
             "status": meta.get("status", ""), "tokens": int(meta.get("tokens_total") or 0),
+            "project": meta.get("project", ""),
             "cost": float(meta["cost_usd"]) if meta.get("cost_usd") else None,
         })
     return missions

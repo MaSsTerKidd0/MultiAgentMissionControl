@@ -15,6 +15,8 @@ Read this at the start of a task. Add confirmed preferences, decisions, and proj
 - Build missions edit code only in a per-agent Git worktree (`mc/<run>-<agent>` branches under `.mission-control/worktrees/`). The user reviews each branch and merges it, opens a PR, or discards it. Agents never commit, push or merge themselves. See [[Tasks/002-git-interface-and-build-missions]].
 - Image generation uses Antigravity's built-in Nano Banana tool on the user's Google AI Pro sign-in, with no API key. Qwen is not used.
 - GitHub Copilot CLI (npm `@github/copilot`) is Mission Control's 5th agent (2026-12-12). It signs in with `copilot login`, a GitHub browser flow the user does themself. Like Antigravity, it may only edit files and run read-only commands in build missions.
+- Projects live as notes in `Projects/` (2026-12-12). A mission started from a project gets the project's brief (summary, state, next step, notes, last 3 outcomes, repo state, open tasks), and its report is tagged `project:` and logged in the note. `Projects/` stays out of the public GitHub repo, like `Missions/`.
+- The Profile screen (2026-12-12) only asks each CLI whether it's signed in (`codex login status`, `claude auth status`, `agy usage`, Copilot's config). It never reads tokens. Sign in opens the CLI's own login for the user to finish. Custom models live in `.mission-control/settings.json` and are added to the CLI's own list.
 
 ## Project context
 

@@ -166,6 +166,23 @@ def branches(repo):
     return result
 
 
+def summary(repo):
+    """Where a project's repo stands: branch, sync, uncommitted files, agent branches not merged yet."""
+    st = status(repo)
+    pending = []
+    sep = "\x1f"
+    out = git(repo, "for-each-ref", "refs/heads/mc", "--sort=-committerdate", "--no-merged", "HEAD",
+              f"--format=%(refname:short){sep}%(committerdate:relative){sep}%(contents:subject)", check=False)
+    for line in out.splitlines():
+        bits = line.split(sep)
+        if len(bits) == 3:
+            pending.append({"name": bits[0], "when": bits[1], "subject": bits[2]})
+    last = git(repo, "log", "-1", "--format=%h\x1f%s\x1f%cr", check=False).strip().split("\x1f")
+    return {"branch": st["branch"], "upstream": st["upstream"], "ahead": st["ahead"], "behind": st["behind"],
+            "changes": len(st["files"]), "github": st.get("github"), "pending": pending,
+            "last": {"sha": last[0], "subject": last[1], "when": last[2]} if len(last) == 3 else None}
+
+
 def worktrees(repo):
     result, current = [], {}
     for line in git(repo, "worktree", "list", "--porcelain").splitlines() + [""]:

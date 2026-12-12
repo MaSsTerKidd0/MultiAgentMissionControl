@@ -29,6 +29,7 @@ secrets*.json
 # ---------------------------------------------------------------
 .mission-control/
 Missions/
+Projects/
 Images/
 
 # Python

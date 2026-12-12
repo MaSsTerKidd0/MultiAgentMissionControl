@@ -55,8 +55,29 @@ The task also adds:
     - A refused command (`python -c`) doesn't end Copilot's turn: it reports the refusal and finishes.
     - The Usage chart and By-model table show Copilot.
   - Also fixed: zero-usage rows from agents that never ran are no longer listed in Usage.
+- 2026-12-12, Claude Code: added the **Projects** screen, so each project starts the next mission from the right point.
+  - New `mission_control/projects.py` and `web/projects.js`: one note per project in `Projects/` (summary, current state, next step, notes, mission log). `gitops.summary()` gives a project's branch, uncommitted files, ahead/behind, last commit and `mc/` branches waiting for review.
+  - The project page shows "Pick up where you left off": the editable next step, the last mission's outcome (the synthesis recommendation, else the first agent's answer), the repository state and the open tasks with Run. **Continue** fills the mission with the next step, the project's repository (Build mode) and its agents. The composer has a Project picker.
+  - Missions started from a project send its brief to every agent (shown in **What agents get**). The report gets `project:` frontmatter and a link, and a line goes into the note's `## Mission log`. Tasks made from a project carry `project:`, and running one brings the brief and uses the project's repository.
+  - Fixed: frontmatter values that were JSON-quoted (Windows paths such as `repo:`) were read back with doubled backslashes.
+  - `Projects/` is in `.gitignore`, like `Missions/`, because the GitHub repo is public.
+  - Verified in a scratch vault with a demo repo: created a project, Continue set build mode + repo + Claude, a Haiku build run finished Done on `mc/…-claude` ($0.02), and the report and mission log were linked to the project. A project task Run carried the project, moved the task to review and was logged. The Settings dialog, status change, brief dialog and outcome excerpt all checked out, with no console errors. The test server, vault and repo were removed afterwards.
+- 2026-12-12, Claude Code: added the **Profile** screen at the bottom of the sidebar (button with initials and a gear).
+  - New `mission_control/settings.py` and `web/profile.js`, with tabs for Settings, Connections and Models. Settings live in `.mission-control/settings.json` (git-ignored).
+  - Settings: display name; theme; what new missions start with (agents, model and effort per agent, synthesizer, budget, time limit), sharing the Mission screen's choices; the vault path.
+  - Connections:
+    - Agent sign-in status comes from `codex login status`, `claude auth status --json`, `agy usage` and Copilot's `~/.copilot/config.json` (`lastLoggedInUser`). No tokens are read.
+    - **Sign in** / **Switch account** opens a PowerShell window running the CLI's own login.
+    - Also shown: Git version, identity and credential helper, whether GitHub CLI is installed, and the MCP connector count.
+  - Models: each agent's CLI list, plus custom models (id checked: no spaces, can't start with `-`) merged into `agent_inventory`, and "Use for new missions". The run API now rejects a model or effort starting with `-`.
+  - Verified in the browser:
+    - all four agents read as signed in with the right accounts;
+    - adding `claude-sonnet-5-5[1m]` showed it in the Mission lane's menu, and it could be selected and removed;
+    - a bad id and a duplicate were refused;
+    - name and avatar updated, light and dark both checked, no console errors.
+  - The Sign in button was not clicked in testing, since it opens a terminal on the desktop. Test values were removed afterwards.
 - Open questions or blockers: GitHub CLI (`gh`) is not installed, so pull requests open on github.com. Copilot's Auto offered only gpt-6-luna on this account.
-- Next action and who takes it: the user restarts Mission Control and reviews it on a real repo.
+- Next action and who takes it: the user restarts Mission Control, creates a project for a real repo and reviews it.
 
 ## Review
 

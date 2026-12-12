@@ -6,6 +6,8 @@ Obsidian vault.
 
 ## Features
 
+- **Projects** — one note per project (summary, current state, next step, mission log). **Continue** starts the next
+  mission from where the last one left off, with the project's brief, repository and agents.
 - **Missions** — each agent works the same goal from its own angle; an optional synthesizer merges the answers.
 - **Build missions** — each agent edits its own Git worktree (`mc/<run>-<agent>` branch). You compare the diffs,
   then merge, open a pull request, or discard. Agents never commit, push or merge.
@@ -13,6 +15,8 @@ Obsidian vault.
 - **Board** — task notes as a Kanban board; run a task with its owner agent.
 - **Connectors** — pick MCP servers per mission.
 - **Images** — Nano Banana image generation through Antigravity.
+- **Profile** — settings, each agent's sign-in status (with a Sign in button that opens the CLI's own login), Git and
+  connector status, and custom models per agent.
 - **Usage** — tokens and cost per mission, plus each plan's 5-hour and weekly limits.
 
 ## Requirements
@@ -37,5 +41,5 @@ runtime state (`.mission-control/`) are git-ignored. Never commit keys.
 
 ## Vault layout
 
-`Start Here.md` explains the workspace. `Memory.md` holds shared decisions, `Tasks/` one note per assignment
+`Start Here.md` explains the workspace. `Memory.md` holds shared decisions, `Projects/` one note per project, `Tasks/` one note per assignment
 (from `Templates/Task.md`), and `Skills/` reusable procedures.

@@ -20,6 +20,19 @@ from mission_photos import load_photo_bytes
 from . import connectors, core, gitops, images, projects, quota, settings, vault as notes
 
 WEB = Path(__file__).resolve().parent / "web"
+
+
+def code_version():
+    """Fingerprint of the Python code on disk. A server whose fingerprint differs is running older code."""
+    import hashlib
+    digest = hashlib.sha1()
+    for path in sorted(Path(__file__).resolve().parent.glob("*.py")):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+CODE_VERSION = code_version()
 IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg")
 MAX_BODY = 60 * 1024 * 1024
 
@@ -130,7 +143,9 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and not path.startswith(("/api/", "/vault-file")):
                 return self.static(path)
             if path == "/api/hello":
-                return self.send_json({"app": "mission-control"})
+                # The launcher compares the version to replace a server still running older code.
+                return self.send_json({"app": "mission-control", "version": CODE_VERSION, "pid": os.getpid(),
+                                       "busy": self.app.busy})
             if not self.authorized(query):
                 return self.send_json({"error": "Unauthorized"}, 401)
             if path == "/vault-file":

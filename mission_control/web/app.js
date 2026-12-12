@@ -52,6 +52,9 @@ async function api(path, opts = {}) {
   }
   const res = await fetch(path, { method: opts.method || (body !== undefined ? "POST" : "GET"), headers, body });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 404 && data.error === "Not found" && path.startsWith("/api/"))
+    // The page is newer than the server process still running: only a restart loads the new server code.
+    throw new Error("Mission Control was updated. Close this window and open Mission Control again.");
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
@@ -937,6 +940,27 @@ function wire() {
   };
   applyTheme(store.get("theme", "dark"));
   $("#themeToggle").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+
+  // collapsible sidebar: icons only; labels become tooltips
+  const applySide = (collapsed) => {
+    $(".app").classList.toggle("side-collapsed", collapsed);
+    const label = collapsed ? "Expand sidebar (Ctrl+B)" : "Collapse sidebar (Ctrl+B)";
+    $("#sideToggle").title = label;
+    $("#sideToggle").setAttribute("aria-label", label);
+    $$("#nav button, .side-foot .side-btn").forEach((b) => {
+      if (!b.dataset.label) b.dataset.label = b.textContent.trim().replace(/\s*\d+$/, "");
+      if (collapsed) b.title = b.dataset.label; else b.removeAttribute("title");
+    });
+    store.set("sideCollapsed", collapsed);
+  };
+  applySide(store.get("sideCollapsed", false));
+  $("#sideToggle").addEventListener("click", () => applySide(!$(".app").classList.contains("side-collapsed")));
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b" && !e.target.closest("input, textarea, [contenteditable]")) {
+      e.preventDefault();
+      applySide(!$(".app").classList.contains("side-collapsed"));
+    }
+  });
 
   // composer
   const input = $("#missionInput");

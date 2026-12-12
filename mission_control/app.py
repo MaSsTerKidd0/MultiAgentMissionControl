@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -12,20 +13,54 @@ import webbrowser
 from pathlib import Path
 
 from .env import load_env
-from .server import make_server
+from .server import CODE_VERSION, make_server
 
 PORT = 47831
 IDLE_EXIT_SECONDS = 25
 
 
 def already_running(port):
+    """The running Mission Control server's hello ({app, version, pid, busy}), or None."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/hello", timeout=1.5) as response:
-            return json.loads(response.read()).get("app") == "mission-control"
+            info = json.loads(response.read())
+            return info if info.get("app") == "mission-control" else None
+    except (OSError, ValueError):
+        return None
+
+
+def _listening_pid(port):
+    """PID listening on 127.0.0.1:<port> (for servers too old to report their own)."""
+    out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    for line in out.splitlines():
+        bits = line.split()
+        if len(bits) >= 5 and bits[1] == f"127.0.0.1:{port}" and bits[3] == "LISTENING":
+            return int(bits[4])
+    return None
+
+
+def replace_stale_server(info, port):
+    """Stop a server that runs older code than what's on disk, so the new code starts. Returns True if stopped.
+    A server busy with a mission or image is left alone (the window opens on it as before)."""
+    if info.get("version") == CODE_VERSION or info.get("busy"):
+        return False
+    pid = info.get("pid") or _listening_pid(port)
+    if not pid or pid == os.getpid():
+        return False
+    try:
+        name = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True,
+                              text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.lower()
+        if "python" not in name:  # only ever stop our own Python server
+            return False
+        os.kill(pid, signal.SIGTERM)
     except OSError:
         return False
-    except ValueError:
-        return False
+    for _ in range(25):  # wait for the port to free up
+        time.sleep(0.2)
+        if not already_running(port):
+            return True
+    return False
 
 
 def find_edge():
@@ -58,7 +93,8 @@ def main():
     load_env(Path(__file__).resolve().parents[1] / ".env")  # optional; values are never logged
     url = f"http://127.0.0.1:{args.port}/"
 
-    if already_running(args.port):
+    running = already_running(args.port)
+    if running and not replace_stale_server(running, args.port):
         if not args.server_only:
             open_window(url)
         return

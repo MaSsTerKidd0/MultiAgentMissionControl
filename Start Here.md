@@ -10,7 +10,7 @@ Use this vault to give Codex, Claude Code, and Antigravity the same project cont
 
 ## Mission Control (desktop app)
 
-Open **Mission Control** from the Desktop shortcut, or double-click `Mission Control.pyw`. It opens in its own window and has these screens:
+Open **Mission Control** from the Desktop shortcut, or double-click `Mission Control.pyw`. It opens in its own window and has these screens. The button next to the title (or Ctrl+B) collapses the sidebar to icons. Opening Mission Control while an older copy of its server is still running (not busy) replaces that server, so updates take effect. Screens:
 
 - **Projects**: one note per project in `Projects/`, with a summary, the current state, the next step and notes. The project page shows where you left off: the next step, the last mission's outcome, the repository's branch, uncommitted files and agent branches waiting for review, and the project's open tasks. **Continue** opens a mission with the next step, the project's repository (in Build mode) and its agents. Every mission started from a project sends its brief to each agent (see **What agents get**) and is logged under `## Mission log` in the note. Tasks created from a project carry `project:` in their frontmatter, so running them brings the project's context too.
 - **Mission**: write one goal, then drop, paste or attach images. Turn agents on or off and give each one an assignment, a model and, for Codex, a reasoning effort. Pick **Connectors** to let every agent use the same MCP servers for this mission. Replies stream into live lanes with status, timers, an activity log and token usage (with cost where the CLI reports it).

@@ -692,3 +692,30 @@ button.link:hover { color: var(--accent); text-decoration: underline; }
   .pf-row > span:first-child, .pf-kv > span { width: 110px; }
   .pf-model-row { grid-template-columns: 1fr; }
 }
+
+/* ================= collapsible sidebar ================= */
+.app { transition: grid-template-columns .18s ease; }
+.brand > div { flex: 1; min-width: 0; }
+.brand b, .brand small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-toggle { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--faint); }
+.side-toggle:hover { background: var(--surface-2); color: var(--text); }
+.side-toggle svg { width: 18px; height: 18px; }
+.app.side-collapsed { grid-template-columns: 64px 1fr; }
+.side-collapsed .sidebar { padding: 14px 8px; overflow: hidden auto; scrollbar-width: none; }
+.side-collapsed .sidebar::-webkit-scrollbar { display: none; }
+.side-collapsed .brand { flex-direction: column; padding: 2px 0 14px; gap: 8px; }
+.side-collapsed .brand > div { display: none; }
+.side-collapsed .brand img { width: 30px; height: 30px; }
+.side-collapsed .side-toggle svg { transform: scaleX(-1); }
+.side-collapsed nav button, .side-collapsed .side-btn { justify-content: center; padding: 9px 0; font-size: 0; gap: 0; position: relative; }
+.side-collapsed nav button svg, .side-collapsed .side-btn svg { width: 18px; height: 18px; }
+.side-collapsed .side-btn span, .side-collapsed .nav-badge { display: none; }
+.side-collapsed .nav-count:not(:empty) { position: absolute; top: 3px; right: 6px; margin: 0; font-size: 9.5px; min-width: 14px; height: 14px; line-height: 14px; text-align: center; border-radius: 99px; background: var(--surface-3); color: var(--muted); }
+.side-collapsed .side-label { margin: 16px 0 6px; justify-content: center; font-size: 0; border-top: 1px solid var(--line); padding-top: 12px; }
+.side-collapsed .side-label .link { display: none; }
+.side-collapsed .agent-row { justify-content: center; padding: 6px 0; position: relative; }
+.side-collapsed .agent-row > div { display: none; }
+.side-collapsed .agent-row .dot { position: absolute; right: 9px; bottom: 5px; margin: 0; border: 2px solid var(--side); box-sizing: content-box; }
+.side-collapsed .side-profile { justify-content: center; padding: 6px 0; border-color: transparent; background: none; }
+.side-collapsed .side-profile > div, .side-collapsed .side-profile > svg { display: none; }
+@media (max-width: 1100px) { .app.side-collapsed { grid-template-columns: 64px 1fr; } }

@@ -693,29 +693,55 @@ button.link:hover { color: var(--accent); text-decoration: underline; }
   .pf-model-row { grid-template-columns: 1fr; }
 }
 
-/* ================= collapsible sidebar ================= */
+/* ================= collapsible sidebar, More menu ================= */
 .app { transition: grid-template-columns .18s ease; }
 .brand > div { flex: 1; min-width: 0; }
 .brand b, .brand small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-toggle { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--faint); }
 .side-toggle:hover { background: var(--surface-2); color: var(--text); }
 .side-toggle svg { width: 18px; height: 18px; }
+
+/* More button and its flyout */
+.more-btn.open { background: var(--surface-2); color: var(--text); }
+.more-menu { position: fixed; z-index: 70; min-width: 230px; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  background: var(--surface); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--shadow); animation: fade .12s; }
+.more-menu[hidden] { display: none; }
+.more-menu button { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; background: none; border-radius: 8px; color: var(--muted); text-align: left; font-size: 13px; font-weight: 500; }
+.more-menu button:hover, .more-menu button:focus-visible { background: var(--surface-2); color: var(--text); outline: none; }
+.more-menu button.active { background: var(--surface-3); color: var(--text); }
+.more-menu button.active svg { color: var(--accent); }
+.more-menu .menu-sep { height: 1px; background: var(--line); margin: 4px 6px; }
+
+/* fold the agents list */
+.side-label .fold { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
+.side-label .fold:hover { color: var(--text); }
+.side-label .fold svg { width: 12px; height: 12px; transition: transform .15s; }
+.agents-folded .side-label .fold svg { transform: rotate(-90deg); }
+.agents-folded #agentStatus { display: none; }
+
+/* collapsed: 64px rail, every item a centered 40px square */
 .app.side-collapsed { grid-template-columns: 64px 1fr; }
-.side-collapsed .sidebar { padding: 14px 8px; overflow: hidden auto; scrollbar-width: none; }
+.side-collapsed .sidebar { padding: 14px 0; align-items: stretch; overflow: hidden auto; scrollbar-width: none; }
 .side-collapsed .sidebar::-webkit-scrollbar { display: none; }
-.side-collapsed .brand { flex-direction: column; padding: 2px 0 14px; gap: 8px; }
+.side-collapsed .brand { flex-direction: column; padding: 0 0 12px; gap: 8px; }
 .side-collapsed .brand > div { display: none; }
-.side-collapsed .brand img { width: 30px; height: 30px; }
+.side-collapsed .brand img { width: 32px; height: 32px; }
 .side-collapsed .side-toggle svg { transform: scaleX(-1); }
-.side-collapsed nav button, .side-collapsed .side-btn { justify-content: center; padding: 9px 0; font-size: 0; gap: 0; position: relative; }
-.side-collapsed nav button svg, .side-collapsed .side-btn svg { width: 18px; height: 18px; }
-.side-collapsed .side-btn span, .side-collapsed .nav-badge { display: none; }
-.side-collapsed .nav-count:not(:empty) { position: absolute; top: 3px; right: 6px; margin: 0; font-size: 9.5px; min-width: 14px; height: 14px; line-height: 14px; text-align: center; border-radius: 99px; background: var(--surface-3); color: var(--muted); }
-.side-collapsed .side-label { margin: 16px 0 6px; justify-content: center; font-size: 0; border-top: 1px solid var(--line); padding-top: 12px; }
-.side-collapsed .side-label .link { display: none; }
-.side-collapsed .agent-row { justify-content: center; padding: 6px 0; position: relative; }
+.side-collapsed nav { align-items: center; gap: 4px; }
+.side-collapsed nav button { width: 40px; height: 40px; padding: 0; justify-content: center; gap: 0; font-size: 0; position: relative; flex: none; }
+.side-collapsed nav button svg { width: 18px; height: 18px; }
+.side-collapsed nav .nav-count:empty { display: none; }
+.side-collapsed nav .nav-count { position: absolute; top: 2px; right: 0; margin: 0; font-size: 9.5px; font-weight: 600; min-width: 15px; height: 15px; padding: 0 3px; line-height: 15px; text-align: center; border-radius: 99px; background: var(--surface-3); color: var(--text); }
+.side-collapsed nav .nav-badge { position: absolute; top: 7px; right: 7px; margin: 0; }
+.side-collapsed .side-label { margin: 12px 12px 8px; padding: 0; border-top: 1px solid var(--line); height: 0; overflow: hidden; }
+.side-collapsed .side-label > * { display: none; }
+.side-collapsed .agent-status { align-items: center; gap: 4px; }
+.side-collapsed .agent-row { width: 40px; height: 40px; padding: 0; justify-content: center; position: relative; }
 .side-collapsed .agent-row > div { display: none; }
-.side-collapsed .agent-row .dot { position: absolute; right: 9px; bottom: 5px; margin: 0; border: 2px solid var(--side); box-sizing: content-box; }
-.side-collapsed .side-profile { justify-content: center; padding: 6px 0; border-color: transparent; background: none; }
+.side-collapsed .agent-row .avatar { width: 28px; height: 28px; }
+.side-collapsed .agent-row .dot { position: absolute; right: 3px; bottom: 3px; margin: 0; border: 2px solid var(--side); box-sizing: content-box; }
+.side-collapsed .side-foot { align-items: center; margin: auto 12px 0; }
+.side-collapsed .side-profile { width: 40px; height: 40px; padding: 0; margin: 0; justify-content: center; border-color: transparent; background: none; box-shadow: none; }
+.side-collapsed .side-profile.active .me-avatar { box-shadow: 0 0 0 2px var(--side), 0 0 0 4px var(--accent); }
 .side-collapsed .side-profile > div, .side-collapsed .side-profile > svg { display: none; }
 @media (max-width: 1100px) { .app.side-collapsed { grid-template-columns: 64px 1fr; } }

@@ -262,7 +262,8 @@ function ownerChip(owner) {
 
 /* ---------------- navigation ---------------- */
 function setView(name) {
-  $$("#nav button, #profileBtn").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+  $$("#nav button, #moreMenu [data-view], #profileBtn").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+  $("#moreBtn").classList.toggle("active", !!$(`#moreMenu [data-view="${name}"]`));  // the open screen is in More
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
   store.set("view", name);
   if (name === "board") loadTasks();
@@ -941,13 +942,62 @@ function wire() {
   applyTheme(store.get("theme", "dark"));
   $("#themeToggle").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
 
+  // "More" menu: the less used screens and tools, in a flyout beside the sidebar
+  const moreBtn = $("#moreBtn"), moreMenu = $("#moreMenu");
+  const closeMore = (focusBack) => {
+    if (moreMenu.hidden) return;
+    moreMenu.hidden = true;
+    moreBtn.setAttribute("aria-expanded", "false");
+    moreBtn.classList.toggle("open", false);
+    if (focusBack) moreBtn.focus();
+  };
+  const openMore = () => {
+    moreMenu.hidden = false;
+    moreBtn.setAttribute("aria-expanded", "true");
+    moreBtn.classList.toggle("open", true);
+    const b = moreBtn.getBoundingClientRect(), side = $(".sidebar").getBoundingClientRect();
+    moreMenu.style.left = `${side.right + 6}px`;
+    moreMenu.style.top = `${Math.max(8, Math.min(b.top - 6, innerHeight - moreMenu.offsetHeight - 8))}px`;
+    (moreMenu.querySelector("button.active") || moreMenu.querySelector("button")).focus();
+  };
+  moreBtn.addEventListener("click", (e) => { e.stopPropagation(); if (moreMenu.hidden) openMore(); else closeMore(); });
+  moreMenu.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.view) setView(b.dataset.view);
+    if (b.id !== "themeToggle") closeMore();  // the theme item stays open so the switch is visible
+  });
+  moreMenu.addEventListener("keydown", (e) => {
+    const items = $$("#moreMenu button");
+    const i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+    } else if (e.key === "Escape") { e.stopPropagation(); closeMore(true); }
+    else if (e.key === "Tab") closeMore();
+  });
+  document.addEventListener("click", (e) => { if (!e.target.closest("#moreMenu")) closeMore(); });
+  addEventListener("resize", () => closeMore());
+  // A running image job shows its dot on More while Images is tucked inside it.
+  new MutationObserver(() => { $("#moreBadge").hidden = $("#imageBadge").hidden; })
+    .observe($("#imageBadge"), { attributes: true, attributeFilter: ["hidden"] });
+
+  // fold the agents list
+  const applyFold = (folded) => {
+    $(".sidebar").classList.toggle("agents-folded", folded);
+    $("#agentsFold").setAttribute("aria-expanded", String(!folded));
+    store.set("agentsFolded", folded);
+  };
+  applyFold(store.get("agentsFolded", false));
+  $("#agentsFold").addEventListener("click", () => applyFold(!$(".sidebar").classList.contains("agents-folded")));
+
   // collapsible sidebar: icons only; labels become tooltips
   const applySide = (collapsed) => {
     $(".app").classList.toggle("side-collapsed", collapsed);
     const label = collapsed ? "Expand sidebar (Ctrl+B)" : "Collapse sidebar (Ctrl+B)";
     $("#sideToggle").title = label;
     $("#sideToggle").setAttribute("aria-label", label);
-    $$("#nav button, .side-foot .side-btn").forEach((b) => {
+    $$("#nav button").forEach((b) => {
       if (!b.dataset.label) b.dataset.label = b.textContent.trim().replace(/\s*\d+$/, "");
       if (collapsed) b.title = b.dataset.label; else b.removeAttribute("title");
     });

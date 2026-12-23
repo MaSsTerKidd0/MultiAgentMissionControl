@@ -56,7 +56,7 @@ function settingsHTML() {
           <input id="pfName" value="${esc(p.name || "")}" maxlength="60" placeholder="Shown at the bottom of the sidebar"></label>
         <button class="btn primary" data-pf="save-name">Save</button>
       </div>
-      <p class="pf-note">Stays on this PC, in <code>.mission-control/settings.json</code>. It isn't sent to the agents.</p>
+      <p class="pf-note">Stays on this PC. It isn't sent to the agents.</p>
     </section>
 
     <section class="pf-card">
@@ -95,8 +95,12 @@ function settingsHTML() {
       <div class="pf-row"><span>Vault</span><code class="pf-path">${esc(S.vault || "")}</code>
         <button class="btn small ghost" data-pf="open-folder">Open folder</button>
         <button class="btn small ghost" data-pf="open-vault">Open in Obsidian</button></div>
-      <p class="pf-note">Missions, projects, tasks and images are notes in the vault. Keys go in <code>.env</code> next to the app, which git ignores.</p>
-    </section>`;
+      <p class="pf-note">Missions, projects, tasks and images are notes in the vault. </p>
+      <div class="pf-row"><span>API keys</span><code class="pf-path" title="${esc(S.profile.settings.envFile)}">${esc(S.profile.settings.envFile)}</code>
+        <button class="btn small ghost" data-pf="open-private">Open that folder</button></div>
+      <p class="pf-note">You don't need any: each agent uses its own sign-in. To use a key instead, put it in this file, which stays on your PC. <code>.env.example</code> shows how.</p>
+    </section>
+    <p class="pf-note">Mission Control ${esc(S.profile.settings.version)}</p>`;
 }
 
 /* ================= Connections ================= */
@@ -262,6 +266,7 @@ function setAgentModel(id, field, value) {
       case "git": return setView("git");
       case "connectors": return setView("connectors");
       case "open-folder": return $("#openFolder").click();
+      case "open-private": return api("/api/open", { body: { target: "private" } }).catch((err) => toast(err.message, "error"));
       case "open-vault": return $("#openVault").click();
     }
   });

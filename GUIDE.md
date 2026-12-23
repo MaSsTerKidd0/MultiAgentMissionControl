@@ -1,0 +1,116 @@
+# Mission Control: set up and use
+
+Mission Control runs several AI agents on one mission. You pick one as the boss. It plans the work, gives jobs to the others, checks what they deliver and answers you.
+
+It comes with **no accounts and no keys**. Everyone who installs it signs in with their own.
+
+## 1. What you need
+
+- Windows 10 or 11, 64-bit, with Microsoft Edge (Windows includes it).
+- [Git for Windows](https://git-scm.com/download/win), or `winget install Git.Git`. Codex and the Git screen need it.
+- At least one of these agents. More agents means the boss has more helpers.
+
+| Agent | Install in PowerShell | Sign in | Account |
+| --- | --- | --- | --- |
+| Claude Code | `winget install Anthropic.ClaudeCode` | `claude auth login` | Claude |
+| Codex | `winget install OpenAI.Codex` | `codex login` | ChatGPT |
+| Antigravity (also makes images) | `irm https://antigravity.google/cli/install.ps1 \| iex` | `agy login` | Google |
+| GitHub Copilot | `winget install GitHub.Copilot` | `copilot login` | GitHub |
+
+Which plans include each agent, and how much you can use it, is up to each company. Missions use your own limits or credits.
+
+[Obsidian](https://obsidian.md) is optional. It is a nice way to read the notes.
+
+## 2. Install
+
+1. Download `MissionControl-Setup-0.0.1.exe` from the [Releases page](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases).
+2. Run it. It installs for your Windows user only and doesn't ask for administrator rights.
+3. Open **Mission Control** from the Start menu.
+
+**Windows may show "Windows protected your PC".** The installer isn't signed with a paid certificate, so Windows doesn't know it. To check that your file is the original, compare its SHA-256 with the one on the release page:
+
+```powershell
+Get-FileHash .\MissionControl-Setup-0.0.1.exe
+```
+
+If they match, choose **More info**, then **Run anyway**. If they don't, delete the file.
+
+## 3. Connect your accounts
+
+1. In Mission Control, open **Profile** (bottom left), then **Connections**.
+2. Press **Sign in** next to an agent. A terminal opens with that agent's own login. Finish it in your browser.
+3. Press **Check again**. The agent should say **Signed in**.
+
+Mission Control only asks each agent whether it is signed in. It never sees your password or token.
+
+If you installed an agent while Mission Control was open, press **Rescan** in the sidebar.
+
+### Using an API key instead (optional)
+
+You don't need one. If you want an agent to use a key, open **Profile → Settings → API keys → Open that folder**, copy `.env.example` to `.env`, and fill in the line you need. The key stays in that file on your PC. Restart Mission Control after a change. A key is billed by the company that issued it.
+
+Never send your `.env` file to anyone.
+
+## 4. Your first mission
+
+1. Open **Mission**. **Boss** mode is already on.
+2. Pick the boss, for example Claude Code.
+3. Write what you want, for example: *Research three names for a coffee shop, then make a simple logo picture for the best one.*
+4. Press **Run**. The boss shows its plan.
+5. Press **Start the team**, or write what to change and press **Change the plan**.
+6. When it is done, press **Open files** or read the report under **History**.
+
+## 5. Team & tools
+
+Press the team button next to the boss to choose:
+
+- **Workers:** who may work, what each is good at, and which model it uses.
+- **Connectors:** MCP servers such as Blender or Roblox Studio. They are off until you turn them on. A connector lets a worker change things in that app for real. You choose which agents may use each one.
+- **Helpers:** whether a worker may split its job between other workers.
+- **Limits:** minutes per job, rounds of work, web search and a budget for Claude.
+
+Connectors you already set up in Claude Code, Codex, Antigravity or Copilot show up by themselves. Add others under **More → Connectors**.
+
+## 6. The other screens
+
+- **Projects:** one note per project. It remembers where you stopped, and every mission started from it gets that context.
+- **Board:** tasks as cards. **Run** gives a card to its owner.
+- **Git:** changes, commits and branches of your repositories. When agents build in a repository, they work on their own branch, and nothing reaches your code until you merge it.
+- **Skills:** all skills on your PC. Workers pick from the ones that are on.
+- **Images:** make pictures with Nano Banana. Needs Antigravity.
+- **Usage:** tokens and plan limits.
+- **Mission → Advanced:** every agent answers the same mission, and you set up each one.
+
+## 7. Where your things are
+
+| What | Where |
+| --- | --- |
+| Notes, missions, images | `Documents\Mission Control` |
+| Settings and optional `.env` | `%LOCALAPPDATA%\MissionControl` |
+| The program | `%LOCALAPPDATA%\Programs\Mission Control` |
+
+Updating or removing the program keeps the first two. Delete them yourself if you want everything gone.
+
+Missions are sent to the AI companies whose agents you use. Don't put secrets in a mission, a note or `Memory.md`.
+
+## 8. If something goes wrong
+
+- **An agent says "Not installed":** open a new PowerShell and run its command, such as `claude --version`. If that works, restart Mission Control.
+- **An agent fails at once:** check **Profile → Connections**. It may be signed out or over its limit.
+- **"Close Mission Control" during setup:** close the window, wait about 30 seconds, then press Retry.
+- **No window opens:** open `http://127.0.0.1:47832` in Edge, and look at `Documents\Mission Control\.mission-control\server.log`.
+
+Report problems under [Issues](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/issues). Remove names, paths and keys from anything you paste there.
+
+## Run from source instead
+
+You need Python 3.12 and Git.
+
+```powershell
+git clone https://github.com/MaSsTerKidd0/MultiAgentMissionControl.git
+cd MultiAgentMissionControl
+python -m pip install pillow
+python "Mission Control.pyw"
+```
+
+From source, notes and settings stay in the project folder, and an optional `.env` goes there too. Git ignores your missions, projects, images, settings and `.env`.

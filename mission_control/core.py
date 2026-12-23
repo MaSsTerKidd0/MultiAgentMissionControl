@@ -1,6 +1,7 @@
 """Agent discovery (CLIs, models) and parallel mission runs with live streaming, connectors and token usage."""
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +13,8 @@ import uuid
 from pathlib import Path
 
 from mission_photos import claude_image_prompt, run_antigravity_images
+
+from . import paths
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TIMEOUT_SECONDS = 600
@@ -66,16 +69,32 @@ _versions, _models = {}, {}
 
 # ---------------- discovery ----------------
 
+NPM_PACKAGES = {"codex": "@openai/codex", "claude": "@anthropic-ai/claude-code", "copilot": "@github/copilot"}
+
+
+def _npm_native(command, home):
+    """npm puts a .cmd wrapper on PATH; find the native program inside the package instead."""
+    package = NPM_PACKAGES.get(command)
+    if not package:
+        return None
+    roots = [Path(os.environ.get("APPDATA") or home / "AppData/Roaming") / "npm"]
+    wrapper = shutil.which(f"{command}.cmd")  # a custom npm prefix
+    if wrapper:
+        roots.append(Path(wrapper).parent)
+    for root in roots:
+        folder = root / "node_modules" / package
+        found = [p for p in folder.rglob(f"{command}.exe") if p.stat().st_size > 1_000_000] if folder.is_dir() else []
+        if found:
+            return str(max(found, key=lambda p: "win32" in str(p)))
+    return None
+
+
 def agent_executable(command):
-    """Find the official CLI executable. Falls back to the default per-user install folders."""
+    """Find the official CLI executable: on PATH, in npm's folder, or in the default per-user install folders."""
     home = Path.home()
-    if command == "copilot":
-        # npm installs a .cmd wrapper; run the native binary it wraps. VS Code's "copilot-shim" is only a launcher.
-        native = home / "AppData/Roaming/npm/node_modules/@github/copilot/node_modules/@github/copilot-win32-x64/copilot.exe"
-        if native.is_file():
-            return str(native)
+    if command == "copilot":  # VS Code's "copilot-shim" is only a launcher
         found = shutil.which("copilot.exe")
-        return found if found and "copilot-shim" not in found.lower() else None
+        return _npm_native(command, home) or (found if found and "copilot-shim" not in found.lower() else None)
     found = shutil.which(f"{command}.exe")
     if found:
         return found
@@ -85,7 +104,7 @@ def agent_executable(command):
         "codex": sorted((home / "AppData/Local/OpenAI/Codex/bin").glob("*/codex.exe"),
                         key=lambda p: p.stat().st_mtime, reverse=True),
     }.get(command, [])
-    return next((str(p) for p in candidates if p.is_file()), None)
+    return next((str(p) for p in candidates if p.is_file()), None) or _npm_native(command, home)
 
 
 def _quick(command, timeout=20):
@@ -137,7 +156,7 @@ def agent_models(agent_id, executable, refresh=False):
     return _models[agent_id]
 
 
-COPILOT_SEEN = Path(__file__).resolve().parent.parent / ".mission-control" / "copilot-models.json"
+COPILOT_SEEN = paths.STATE / "copilot-models.json"
 
 
 def _copilot_seen_models():

@@ -202,6 +202,10 @@ function jobCardHTML(j) {
 
 function renderTeam() {
   const run = S.run, box = $("#teamRun");
+  if (run?.kind !== "team" && S.agents.length && !S.agents.some((a) => a.found)) {
+    box.innerHTML = `<div class="tr-empty"><p><b>No agents on this PC yet.</b> Install at least one of Claude Code, Codex, Antigravity or GitHub Copilot, then press Rescan in the sidebar and sign in under Profile, Connections. <a href="https://github.com/MaSsTerKidd0/MultiAgentMissionControl/blob/main/GUIDE.md" target="_blank" rel="noreferrer">The guide shows how</a>.</p></div>`;
+    return;
+  }
   if (run?.kind !== "team") {
     box.innerHTML = `<div class="tr-empty"><p><b>Example:</b> “Make a crate shop for my Roblox game.” The boss could send the research to Gemini, the crate textures to Nano Banana and the 3D models to Astra, then put it all together itself.</p></div>`;
     return;

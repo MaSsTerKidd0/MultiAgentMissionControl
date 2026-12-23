@@ -1,0 +1,37 @@
+# Push a tag like v0.0.1 to build the installer on a clean GitHub machine and publish it as a release.
+# Uses only the token GitHub gives this run. No secrets are stored in the repository.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools
+        run: |
+          python -m pip install pyinstaller==6.20.0 pillow==13.0.0
+          choco install innosetup --no-progress -y
+      - name: Tag matches the app's version
+        shell: bash
+        run: |
+          version=$(python -c "import re; print(re.search(r'\"([^\"]+)\"', open('mission_control/__init__.py').read().split('__version__')[1]).group(1))")
+          test "v$version" = "$GITHUB_REF_NAME" && test -f "docs/releases/$GITHUB_REF_NAME.md"
+      - name: Build and scan
+        run: python packaging/build.py
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/MissionControl-Setup-*.exe dist/SHA256SUMS.txt GUIDE.md \
+            --title "Mission Control ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md" --prerelease

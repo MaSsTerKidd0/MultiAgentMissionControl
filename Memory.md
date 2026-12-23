@@ -20,6 +20,7 @@ Read this at the start of a task. Add confirmed preferences, decisions, and proj
 - Boss missions (2026-12-23): one model leads, the others get jobs. The boss itself has no tools; Mission Control checks its plan and enforces who may use each connector. Connectors are off until the user turns them on, Roblox Studio defaults to Claude Code only, and the plan waits for the user's OK by default. See [[Tasks/003-boss-missions]].
 - Claude Code runs with `acceptEdits` in Build and Boss missions, which keeps its reads and edits inside the mission folder (2026-12-23). Allowing `Write` by name let it write anywhere.
 - Skills rule (2026-12-23, the user's decision): every job, each worker looks at a short list of fitting skills and picks its own, to save tokens and time. Never paste whole skills or the full list into a prompt. See [[Tasks/004-skills-tab-and-helpers]].
+- Releases (2026-12-23): `packaging/build.py` builds from Git-tracked files only and stops if it finds a key, a private file or a path of the PC. Pushing a `v*` tag makes GitHub build and publish it. The version is in `mission_control/__init__.py`, the notes in `docs/releases/`. Everyone signs in with their own accounts; nothing private is ever shipped. See [[Tasks/005-release-0.0.1]].
 
 ## Project context
 

@@ -1,6 +1,6 @@
 """Profile, custom models and account connections for Mission Control.
 
-Settings live in .mission-control/settings.json next to the app (git-ignored). Sign-in status comes from each CLI's own
+Settings live in settings.json in the app's private folder (see paths.py). Sign-in status comes from each CLI's own
 status command or config; Mission Control never reads or stores tokens. "Sign in" opens a terminal window that runs the
 CLI's own login, which the user completes themself.
 """
@@ -13,9 +13,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import core
+from . import __version__, core, paths
 
-FILE = Path(__file__).resolve().parent.parent / ".mission-control" / "settings.json"
+FILE = paths.STATE / "settings.json"
 MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@\-\[\]]{0,79}$")
 # Reasoning levels offered for a custom model, for the agents whose CLI takes one separately from the model.
 CUSTOM_EFFORTS = {"codex": ["minimal", "low", "medium", "high", "xhigh"], "copilot": core.COPILOT_EFFORTS}
@@ -44,7 +44,8 @@ def _save(data):
 
 def public():
     data = load()
-    return {"profile": data["profile"], "models": data["models"]}
+    return {"profile": data["profile"], "models": data["models"], "version": __version__, "file": str(FILE),
+            "envFile": str(paths.ENV_FILE)}
 
 
 def update_profile(fields):

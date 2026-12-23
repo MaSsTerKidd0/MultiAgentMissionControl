@@ -46,3 +46,7 @@ __pycache__/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Release builds (packaging/build.py)
+/build/
+/dist/

@@ -12,10 +12,11 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from . import __version__, paths
 from .env import load_env
 from .server import CODE_VERSION, make_server
 
-PORT = 47831
+PORT = paths.PORT
 IDLE_EXIT_SECONDS = 25
 
 
@@ -51,7 +52,7 @@ def replace_stale_server(info, port):
     try:
         name = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True,
                               text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.lower()
-        if "python" not in name:  # only ever stop our own Python server
+        if "python" not in name and "mission control" not in name:  # only ever stop our own server
             return False
         os.kill(pid, signal.SIGTERM)
     except OSError:
@@ -86,11 +87,15 @@ def open_window(url):
 
 def main():
     parser = argparse.ArgumentParser(description="Mission Control for Codex, Claude Code and Antigravity")
-    parser.add_argument("--vault", default=str(Path(__file__).resolve().parents[1]))
+    parser.add_argument("--vault", default=str(paths.VAULT), help="folder for notes, missions and images")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--server-only", action="store_true", help="serve without opening a window or auto-exit")
+    parser.add_argument("--version", action="version", version=f"Mission Control {__version__}")
     args = parser.parse_args()
-    load_env(Path(__file__).resolve().parents[1] / ".env")  # optional; values are never logged
+    mark = paths.hold_running_mark()  # noqa: F841 - held until the process ends
+    paths.clean_child_environment()
+    paths.prepare(Path(args.vault))
+    load_env(paths.ENV_FILE)  # optional; values are never logged
     url = f"http://127.0.0.1:{args.port}/"
 
     running = already_running(args.port)

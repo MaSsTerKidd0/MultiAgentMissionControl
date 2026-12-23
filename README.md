@@ -23,9 +23,14 @@ Obsidian vault.
   worker sees a short list of fitting skills and opens only what it needs.
 - **Usage** — tokens and cost per mission, plus each plan's 5-hour and weekly limits.
 
+## Install
+
+Download the Windows installer from [Releases](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases) and follow the
+**[guide](GUIDE.md)**: it covers signing in to your own agents and the first mission. No accounts or keys are included.
+
 ## Requirements
 
-- Windows, Python 3.11+, Git, Microsoft Edge (for the app window)
+- Windows, Git, Microsoft Edge (for the app window); Python 3.12 and Pillow when you run from source
 - Any of the agent CLIs, each signed in with its own login: `codex`, `claude`, `agy`, `copilot`
   (`npm install -g @github/copilot`, then `copilot login`)
 
@@ -36,6 +41,9 @@ python "Mission Control.pyw"
 ```
 
 `python mission_control/install_shortcut.py` adds a Desktop shortcut.
+
+`python packaging/build.py` builds the installer. Pushing a `v*` tag builds and publishes it on GitHub
+(`.github/workflows/release.yml`), with the notes from `docs/releases/`.
 
 ## Secrets
 

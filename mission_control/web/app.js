@@ -548,7 +548,7 @@ function handleEvent(ev) {
   if (ev.type === "agents") {
     S.agents = ev.agents;
     renderAgentStatus(); renderToggles(); renderLanes();
-    if (typeof renderBossSelect === "function") renderBossSelect();
+    if (typeof renderBossSelect === "function") { renderBossSelect(); renderTeam(); }
   } else if (ev.type === "team") {
     if (!S.run || S.run.id !== ev.run) return refreshSoon();
     onTeamEvent(ev);

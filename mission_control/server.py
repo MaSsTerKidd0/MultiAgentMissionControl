@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 from mission_photos import load_photo_bytes
 
-from . import connectors, core, gitops, images, projects, quota, settings, skills, team, vault as notes
+from . import __version__, connectors, core, gitops, images, paths, projects, quota, settings, skills, team, vault as notes
 
 WEB = Path(__file__).resolve().parent / "web"
 
@@ -25,6 +25,8 @@ WEB = Path(__file__).resolve().parent / "web"
 def code_version():
     """Fingerprint of the Python code on disk. A server whose fingerprint differs is running older code."""
     import hashlib
+    if paths.FROZEN:  # the packaged app has no .py files
+        return f"installed-{__version__}"
     digest = hashlib.sha1()
     for path in sorted(Path(__file__).resolve().parent.glob("*.py")):
         digest.update(path.name.encode())
@@ -695,6 +697,9 @@ class Handler(BaseHTTPRequestHandler):
         vault = self.app.vault
         if data.get("target") == "folder":
             os.startfile(vault)
+        elif data.get("target") == "private":
+            paths.STATE.mkdir(parents=True, exist_ok=True)
+            os.startfile(paths.ENV_FILE.parent)
         elif data.get("target") == "skill":
             os.startfile(Path(skills.find(vault, data.get("id"))["path"]).parent)
         elif data.get("target") == "mission-files":

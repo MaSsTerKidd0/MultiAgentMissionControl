@@ -308,6 +308,15 @@ class Handler(BaseHTTPRequestHandler):
         mission, handoff_name, lanes, photos = self.mission_inputs(data)
         options = self.run_options(data)
         servers = connectors.resolve(app.vault, data.get("connectors") or [])
+        if data.get("project"):  # the project's rule about who edits a live app also holds here; there is no boss, so nobody is it
+            rules = {c["name"].lower(): c for c in projects.read_project(app.vault, data["project"])["connectors"] or []}
+            found = {e["name"].lower(): e["id"] for e in connectors.inventory(app.vault)["connectors"] if e["id"] in (data.get("connectors") or [])}
+            for server in servers:
+                rule = rules.get(server["label"].lower())
+                if rule:
+                    editor = "nobody" if rule["editor"] == "boss" else rule["editor"]
+                    server.update(id=found[server["label"].lower()], agents=team.access_for(editor, rule["look"], None))
+            connectors.learn_look_tools(app.vault, servers)
         memory = notes.read_memory(app.vault)
         handoff = notes.read_text(notes.inside(app.vault, Path("Tasks") / handoff_name)) if handoff_name else None
         project, handoff, on_finish = self.project_context(data, handoff, on_finish)
@@ -362,9 +371,10 @@ class Handler(BaseHTTPRequestHandler):
     def api_team(self, query):
         """What the user can put on a team: workers with their usual role, skills, and who may use each connector."""
         found = connectors.inventory(self.app.vault)["connectors"]
+        known = connectors._json(connectors.TOOLS_FILE)
         self.send_json({"roles": team.ROLES, "images": team.IMAGE_WORKER,
                         "webAgents": sorted(team.WEB_AGENTS), "skillsOn": len(skills.enabled(self.app.vault)),
-                        "connectorAgents": {c["name"]: team.default_agents(c["name"]) for c in found}})
+                        "connectorLook": {c["name"]: known.get(c["id"], {}).get("look") for c in found}})
 
     def api_team_run(self, query):
         app, data = self.app, self.body_json()
@@ -379,8 +389,8 @@ class Handler(BaseHTTPRequestHandler):
         for connector_id, choice in picked.items():
             for server in connectors.resolve(app.vault, [connector_id]):
                 if not any(s["name"] == server["name"] for s in servers):
-                    allowed = [a for a in choice.get("agents") or [] if a in core.AGENTS]
-                    servers.append({**server, "agents": allowed})
+                    access = team.access_for(choice.get("editor") or "boss", choice.get("look") is not False, config["boss"]["agent"])
+                    servers.append({**server, "id": connector_id, "agents": access})
         photos = [app.photos[pid] for pid in data.get("photos", []) if pid in app.photos]
         repo = str(gitops.checked(app.vault, data["repo"])) if data.get("repo") else None
         project, context, on_finish = self.project_context(data)

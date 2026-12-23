@@ -65,7 +65,7 @@ Never send your `.env` file to anyone.
 Press the team button next to the boss to choose:
 
 - **Workers:** who may work, what each is good at, and which model it uses.
-- **Connectors:** MCP servers such as Blender or Roblox Studio. They are off until you turn them on. A connector lets a worker change things in that app for real. You choose which agents may use each one.
+- **Connectors:** MCP servers such as Blender or Roblox Studio. They are off until you turn them on. Each app has one editor, by default the boss. The others may look at it and hand in research, models and code, and the boss decides what goes in and where. Changes in the app are real, so save your work first. A project remembers its connectors.
 - **Helpers:** whether a worker may split its job between other workers.
 - **Limits:** minutes per job, rounds of work, web search and a budget for Claude.
 

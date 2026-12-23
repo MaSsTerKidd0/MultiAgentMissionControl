@@ -15,6 +15,9 @@ const repoName = (path) => S.repos.find((r) => r.path.toLowerCase() === (path ||
   || (path || "").split(/[\\/]/).pop();
 const shortDate = (iso) => iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 
+/* where a project's work happens: a repository, connected apps, or neither */
+const placeOf = (p) => [p.repo ? repoName(p.repo) : "", ...(p.connectors || []).map((c) => c.name)].filter(Boolean);
+
 /* ================= list ================= */
 async function loadProjects() {
   try {
@@ -24,6 +27,7 @@ async function loadProjects() {
     if (!S.repos.length) await loadRepos();
     renderProjectList();
     renderProjectSelect();
+    if (S.teamInfo) renderTeamPill();
     if (!S.projects.some((p) => p.file === S.pj.sel)) S.pj.sel = S.projects[0]?.file || "";
     if (S.pj.sel && $("#view-projects").classList.contains("active")) await loadProject(S.pj.sel, true);
     else if (!S.pj.sel) $("#projectMain").innerHTML = emptyProjects();
@@ -48,7 +52,7 @@ function renderProjectList() {
       <button class="pj-item ${p.file === S.pj.sel ? "active" : ""} ${status}" data-project="${esc(p.file)}">
         <div class="pj-item-top"><b>${esc(p.name)}</b>${p.openTasks ? `<span class="nav-count">${p.openTasks}</span>` : ""}</div>
         <small>${esc(p.next ? p.next.replace(/\s+/g, " ") : "No next step set")}</small>
-        <span class="pj-item-meta">${p.repo ? `${BRANCH_ICON}${esc(repoName(p.repo))}` : "Advise only"}${p.updated ? ` · updated ${esc(p.updated)}` : ""}</span>
+        <span class="pj-item-meta">${p.repo ? `${BRANCH_ICON}${esc(repoName(p.repo))}` : placeOf(p).length ? esc(`Works in ${placeOf(p).join(", ")}`) : "Not connected to an app yet"}${p.updated ? ` · updated ${esc(p.updated)}` : ""}</span>
       </button>`).join("")}`).join("") || `<div class="muted small-note">No projects yet.</div>`;
 }
 
@@ -87,7 +91,8 @@ function renderProject() {
         <h2>${esc(p.name)}</h2>
         <div class="pj-meta">
           <select class="pj-status ${p.status}" data-pj-status title="Project status">${Object.entries(PJ_STATUS).map(([k, v]) => `<option value="${k}" ${k === p.status ? "selected" : ""}>${v}</option>`).join("")}</select>
-          ${p.repo ? `<span class="chip mc" title="${esc(p.repo)}">${BRANCH_ICON}${p.mode === "build" ? "Builds in" : "Advises on"} ${esc(repoName(p.repo))}</span>` : `<span class="chip plain">Advise only · no repository</span>`}
+          ${p.repo ? `<span class="chip mc" title="${esc(p.repo)}">${BRANCH_ICON}${p.mode === "build" ? "Builds in" : "Advises on"} ${esc(repoName(p.repo))}</span>` : p.connectors?.length ? "" : `<span class="chip plain">Not connected to an app yet</span>`}
+          ${(p.connectors || []).map((c) => `<span class="chip mc">${esc(c.name)} · ${esc(connectorRule(c))}</span>`).join("")}
           ${agents.length ? agents.map((a) => `<span class="chip" style="--agent:${a.color}"><span class="mini">${esc(a.name[0])}</span>${esc(a.name)}</span>`).join("") : `<span class="chip plain">Agents: your current selection</span>`}
         </div>
       </div>
@@ -122,7 +127,7 @@ function renderProject() {
       </section>
 
       <section class="pj-card">
-        <h3>Repository</h3>
+        <h3>${p.repo ? "Repository" : "Where the work happens"}</h3>
         ${gitCardHTML(p)}
       </section>
 
@@ -157,7 +162,10 @@ function renderProject() {
 }
 
 function gitCardHTML(p) {
-  if (!p.repo) return `<div class="pj-none">No repository. Missions only advise. Add one in <b>Settings</b> to build.</div>`;
+  if (!p.repo) return `${p.connectors?.length
+    ? p.connectors.map((c) => `<div class="pj-git-row"><b>${esc(c.name)}</b><span class="muted">${esc(connectorRule(c))}</span></div>`).join("")
+    : `<div class="pj-none">Nothing connected yet, so agents only make files and give advice. Connect an app such as a game editor or 3D program, or add a repository in <b>Settings</b>.</div>`}
+    <footer><span class="spacer"></span><button class="btn small ghost" data-pj="apps">${p.connectors?.length ? "Change" : "Connect an app"}</button></footer>`;
   const g = p.git;
   if (!g) return `<div class="pj-none">Reading…</div>`;
   if (g.error) return `<div class="pj-none">${esc(g.error)}</div>`;
@@ -188,13 +196,19 @@ async function saveProject(fields, quiet) {
   } catch (e) { toast(e.message, "error"); }
 }
 
+function pickProject(file) {
+  S.projectSel = file;
+  store.set("projectSel", file);
+  renderProjectSelect();
+  renderTeamPill(); // a project brings its own connectors
+}
+
 async function continueProject() {
   const p = S.pj.data;
   if (S.pj.dirty) await saveProject(collectFields(), true);
   if (runActive()) { toast("A mission is running — open the Mission screen to follow it", "error"); return; }
-  S.projectSel = p.file;
-  store.set("projectSel", p.file);
-  renderProjectSelect();
+  pickProject(p.file);
+  if (p.connectors?.length && !p.repo) applyMissionMode("boss");  // live apps need one editor, and that is the boss's way of working
   const input = $("#missionInput");
   input.value = (S.pj.data.next || "").trim();
   input.dispatchEvent(new Event("input"));
@@ -302,9 +316,7 @@ async function showBrief() {
 (function wireProjects() {
   $("#newProjectBtn").addEventListener("click", () => projectModal());
   $("#projectSelect").addEventListener("change", (e) => {
-    S.projectSel = e.target.value;
-    store.set("projectSel", S.projectSel);
-    renderProjectSelect();
+    pickProject(e.target.value);
   });
   const view = $("#view-projects");
   view.addEventListener("input", (e) => {
@@ -343,6 +355,7 @@ async function showBrief() {
       case "continue": return continueProject();
       case "save": return saveProject(collectFields());
       case "edit": return projectModal(p);
+      case "apps": pickProject(p.file); if (!S.teamInfo) await loadTeamInfo(); return teamModal();
       case "brief": if (S.pj.dirty) await saveProject(collectFields(), true); return showBrief();
       case "new-task": return newProjectTask();
       case "obsidian": return api("/api/open", { body: { path: `Projects/${p.file}` } }).catch((err) => toast(err.message, "error"));

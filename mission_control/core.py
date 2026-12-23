@@ -350,6 +350,7 @@ def run_agent(agent_id, executable, mission, options, memory, handoff, stop, pho
     workspace: {"path", "branch"} runs a build mission with write access to that Git worktree only.
     payload: a ready prompt (used by the synthesizer and boss teams) instead of the mission template.
     web: allow the CLI's own web search (Codex, Claude and Antigravity).
+    servers: a server with "tools" may only be used for those tools; without it, for all.
     """
     from . import connectors
 
@@ -376,6 +377,7 @@ def run_agent(agent_id, executable, mission, options, memory, handoff, stop, pho
             return run_antigravity_images(executable, cwd, payload, photos, stop, TIMEOUT,
                                           on_text=lambda text: emit("delta", text),
                                           servers=connectors.for_acp(servers), model=model or None,
+                                          tool_limits={s["name"]: set(s["tools"]) for s in servers if s.get("tools")},
                                           on_activity=activity, on_usage=on_usage,
                                           mode="accept-edits" if workspace else "default" if web else None,
                                           allow_read_commands=bool(workspace))
@@ -456,7 +458,8 @@ def run_agent(agent_id, executable, mission, options, memory, handoff, stop, pho
             file_tools = ["Read", "Edit", "Write", "Glob", "Grep"] if workspace else []
             web_tools = ["WebSearch", "WebFetch"] if web else []
             command = [executable, "-p", "--tools", ",".join(file_tools + web_tools)]
-            allowed = web_tools + [f"mcp__{s['name']}" for s in servers]
+            allowed = web_tools + [name for s in servers for name in
+                                   ([f"mcp__{s['name']}__{tool}" for tool in s["tools"]] if s.get("tools") else [f"mcp__{s['name']}"])]
             if servers:
                 config = Path(scratch) / "mission-mcp.json"
                 config.write_text(json.dumps(connectors.for_claude(servers)), encoding="utf-8")
@@ -770,7 +773,7 @@ class Run:
         self.publish({"type": "run", "snapshot": self.snapshot()})
 
     def worker(self, agent_id):
-        from . import gitops, skills
+        from . import connectors, gitops, skills
         spec = AGENTS[agent_id]
         self.set_status(agent_id, "Running")
         workspace, offered, context = None, [], self.handoff
@@ -789,7 +792,7 @@ class Run:
                     skills.offer(offered, workspace["path"])
                     context = ((context or "") + skills.menu(offered)) or None
                 status, reply = run_agent(agent_id, executable, self.mission, self.lanes[agent_id], self.memory,
-                                          context, self.stop, self.photos, self.servers,
+                                          context, self.stop, self.photos, connectors.for_agent(self.servers, agent_id),
                                           lambda kind, value: self.emit(agent_id, kind, value),
                                           workspace=workspace, budget=self.budget, timeout=self.timeout)
         except Exception as exc:  # keep the other lanes alive

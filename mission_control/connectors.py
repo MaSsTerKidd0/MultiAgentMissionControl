@@ -2,6 +2,7 @@
 
 Secret values in env/headers are never sent to the UI; only their key names are.
 """
+import hashlib
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import paths
 from .core import NO_WINDOW, kill_tree
 
 HOME = Path.home()
@@ -138,9 +140,9 @@ def for_copilot(servers):
     for s in servers:
         if s["transport"] == "stdio":
             config[s["name"]] = {"type": "local", "command": shutil.which(s["command"]) or s["command"],
-                                 "args": s["args"], "env": s["env"], "tools": ["*"]}
+                                 "args": s["args"], "env": s["env"], "tools": s.get("tools") or ["*"]}
         else:
-            config[s["name"]] = {"type": "http", "url": s["url"], "headers": s["headers"], "tools": ["*"]}
+            config[s["name"]] = {"type": "http", "url": s["url"], "headers": s["headers"], "tools": s.get("tools") or ["*"]}
     return {"mcpServers": config}
 
 
@@ -165,6 +167,10 @@ def for_codex(servers):
             entry = {"url": s["url"]}
             if s["headers"]:
                 entry["http_headers"] = s["headers"]
+        if s.get("tools"):
+            entry["enabled_tools"] = s["tools"]
+        elif s.get("editor"):  # Codex refuses editing tools without a question, and nobody can answer one in a mission
+            entry["default_tools_approval_mode"] = "approve"
         table[s["name"]] = entry
     return toml(table)
 
@@ -212,6 +218,77 @@ def remove_workspace(vault, name):
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+# ---------- look or edit ----------
+
+TOOLS_FILE = paths.STATE / "connector-tools.json"
+TOOLS_DAYS = 7
+_tools_lock = threading.Lock()
+
+
+def _looks(tools):
+    """Tools the server itself marks as read-only. Anything unmarked counts as editing."""
+    return [t["name"] for t in tools if t.get("name") and (t.get("annotations") or {}).get("readOnlyHint") is True]
+
+
+def _fingerprint(spec):
+    return hashlib.sha1(json.dumps({k: spec.get(k) for k in ("command", "args", "url", "serverUrl")}, sort_keys=True).encode()).hexdigest()
+
+
+def look_tools(vault, connector_id):
+    """The names of a connector's look-only tools. Asks the server at most once a week. Raises when it can't be asked."""
+    spec = next((s for e, s in _specs(vault) if e["id"] == connector_id), None)
+    if spec is None:
+        raise ValueError("the connector isn't configured any more")
+    known = _json(TOOLS_FILE).get(connector_id) or {}
+    if known.get("spec") == _fingerprint(spec) and time.time() - known.get("at", 0) < TOOLS_DAYS * 86400:
+        return known["look"]
+    result = test(vault, connector_id)
+    if not result.get("ok"):
+        raise ValueError(result.get("error") or "it didn't answer")
+    return result["look"]
+
+
+def _remember_tools(connector_id, spec, result):
+    with _tools_lock:
+        data = _json(TOOLS_FILE)
+        data[connector_id] = {"spec": _fingerprint(spec), "at": time.time(), "look": result["look"]}
+        TOOLS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TOOLS_FILE.write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+def for_agent(servers, agent_id, levels=None):
+    """What one agent gets. A server with "agents" ({agent: "edit" or "look"}) is cut down to its look-only tools where the
+    agent may only look, and left out where it has no access. levels: a job's own, possibly lower, levels by label."""
+    result = []
+    for server in servers:
+        if "agents" not in server:
+            result.append(server)
+            continue
+        level = (levels if levels is not None else {server["label"]: server["agents"].get(agent_id)}).get(server["label"])
+        if level == "edit" and server["agents"].get(agent_id) == "edit":
+            result.append({**server, "editor": True})
+        elif level and agent_id in server["agents"] and server.get("look_tools"):
+            result.append({**server, "tools": server["look_tools"]})
+    return result
+
+
+def learn_look_tools(vault, servers):
+    """Fill in each server's look-only tools. When a server doesn't mark any, only its editor keeps access. Returns notes."""
+    notes = []
+    for server in servers:
+        if "look" not in (server.get("agents") or {}).values():
+            continue
+        try:
+            server["look_tools"] = look_tools(vault, server["id"])
+            problem = "" if server["look_tools"] else "doesn't mark any tool as look-only"
+        except Exception as exc:
+            problem = f"couldn't be asked ({str(exc)[:160]})"
+        if problem:
+            server["agents"] = {a: level for a, level in server["agents"].items() if level == "edit"}
+            notes.append(f"{server['label']} {problem}, so only its editor may use it.")
+    return notes
+
+
 # ---------- health check ----------
 
 INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -231,6 +308,8 @@ def test(vault, connector_id, timeout=25):
             except Exception as exc:
                 result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             result["ms"] = int((time.monotonic() - started) * 1000)
+            if result.get("ok") and result.get("tools"):
+                _remember_tools(connector_id, spec, result)
             return result
     return {"ok": False, "error": "Connector not found. Refresh the list."}
 
@@ -284,7 +363,7 @@ def _test_stdio(spec, vault, timeout):
         tools = wait_for(2, deadline).get("result", {}).get("tools", [])
         info = init.get("result", {}).get("serverInfo", {})
         return {"ok": True, "server": f"{info.get('name', '')} {info.get('version', '')}".strip(),
-                "tools": [t.get("name") for t in tools]}
+                "tools": [t.get("name") for t in tools], "look": _looks(tools)}
     finally:
         kill_tree(process)
 
@@ -324,7 +403,8 @@ def _test_http(spec, timeout):
         pass
     try:
         listing, _ = _post(url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, headers, timeout)
-        tools = [t.get("name") for t in listing.get("result", {}).get("tools", [])]
+        tools = listing.get("result", {}).get("tools", [])
     except (urllib.error.HTTPError, json.JSONDecodeError):
         tools = []
-    return {"ok": True, "server": f"{info.get('name', '')} {info.get('version', '')}".strip(), "tools": tools}
+    return {"ok": True, "server": f"{info.get('name', '')} {info.get('version', '')}".strip(),
+            "tools": [t.get("name") for t in tools], "look": _looks(tools)}

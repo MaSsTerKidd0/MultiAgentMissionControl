@@ -87,9 +87,10 @@ def is_read_only_command(command):
 
 def run_antigravity_images(executable, cwd, prompt, photos, stop, timeout, on_text=None,
                            servers=(), model=None, on_activity=None, on_usage=None, mode=None,
-                           allow_read_commands=False):
+                           allow_read_commands=False, tool_limits=None):
     """Run Antigravity over ACP. With `servers` (ACP mcpServers), only calls to those servers are approved.
 
+    tool_limits: {server name: tool names} approves only those tools of that server.
     allow_read_commands: also approve shell commands that only list, read or search (build missions).
     Antigravity ends its turn when any request is denied, so the reply says which command was refused.
     """
@@ -149,7 +150,10 @@ def run_antigravity_images(executable, cwd, prompt, photos, stop, timeout, on_te
                         target = (tool.get("rawInput") or tool.get("args") or {}).get("ServerName")
                         allow = next((o for o in params.get("options", []) if o.get("kind") == "allow_once"), None)
                         command_line = str((tool.get("rawInput") or tool.get("args") or {}).get("CommandLine") or "")
-                        if tool.get("name") == "call_mcp_tool" and target in allowed and allow:
+                        tool_name = (tool.get("rawInput") or tool.get("args") or {}).get("ToolName")
+                        limit = (tool_limits or {}).get(target)
+                        if (tool.get("name") == "call_mcp_tool" and target in allowed and allow
+                                and (limit is None or tool_name in limit)):
                             note(f"Approved connector call · {target}.{(tool.get('rawInput') or {}).get('ToolName', '')}")
                             send({"id": message["id"], "result": {"outcome": {"outcome": "selected",
                                                                              "optionId": allow["optionId"]}}})

@@ -785,11 +785,10 @@ button.link:hover { color: var(--accent); text-decoration: underline; }
 .tr-pics img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .tm-rows { display: flex; flex-direction: column; gap: 6px; }
 .tm-row { display: grid; grid-template-columns: 210px 1fr 200px; gap: 10px; align-items: center; }
-.tm-row.uses { grid-template-columns: 210px 1fr; }
-.tm-row.uses.off .tm-who { opacity: .45; }
+.tm-row.uses { grid-template-columns: 210px 1fr 1fr; }
+.tm-row.uses.off > :not(:first-child) { opacity: .5; }
 .tm-row .mini { width: 18px; height: 18px; border-radius: 50%; font-size: 10px; display: grid; place-items: center; color: #fff; background: var(--agent); font-weight: 700; flex: none; }
 .tm-row input:not([type=checkbox]), .tm-row select, .tm-limits :is(input, select) { width: 100%; height: 32px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--surface-2); color: var(--text); padding: 0 10px; font: inherit; font-size: 12.5px; }
-.tm-who { display: flex; gap: 4px; flex-wrap: wrap; }
 .tm-skills { margin: 0; font-size: 13px; color: var(--muted); }
 .tm-skills .link { font-size: 13px; }
 .tm-limits { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 10px; }

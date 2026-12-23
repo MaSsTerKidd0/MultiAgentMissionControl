@@ -2,7 +2,8 @@
 
 The boss never gets tools while it is planning or checking. It replies with a JSON list of jobs, and Mission Control
 decides what really runs: unknown workers, connectors a worker may not use and circular dependencies are dropped here,
-not left to the prompt. Jobs that use the same live app (a connector) never run at the same time.
+not left to the prompt. A connector has one editor by default and the others may only look; that is enforced by tool, in each agent's CLI. While
+one job edits a live app, no other job uses it.
 """
 import datetime as dt
 import json
@@ -26,8 +27,8 @@ ROLES = {
     IMAGES: "Artist: textures, icons, concept art and other pictures, as image files.",
 }
 WEB_AGENTS = {"codex", "claude", "antigravity"}
-# Editing one live Roblox place from several agents collides, so only Claude Code gets it unless the user says otherwise.
-SINGLE_AGENT_CONNECTORS = {"roblox": "claude"}
+# Several agents editing one live app overwrite each other, so by default a connector has one editor and the rest look.
+EDITORS = ("boss", "everyone", "nobody", *AGENTS)
 
 MAX_JOBS_PER_ROUND, MAX_JOBS, PARALLEL = 8, 30, 4
 MAX_HELPERS = 4                  # how many parts one worker may hand out
@@ -56,6 +57,7 @@ How to plan:
 briefs that stand on their own.
 - {folders}
 - Jobs without dependencies run at the same time. Add `depends_on` when a job needs another job's result or files.
+- {integration}
 - At most {max_jobs} jobs now. You can add more after you see the results ({rounds} rounds in total).
 - Give a job only the connectors it needs, and only connectors that worker may use.
 - Every worker looks at a short list of fitting skills itself and picks what helps. Fill in `skills` only when a skill \
@@ -195,12 +197,12 @@ def worker_name(worker):
     return IMAGE_WORKER["name"] if worker == IMAGES else AGENTS[worker]["name"]
 
 
-def default_agents(connector_label):
-    """Which agents may use a connector until the user chooses."""
-    for part, agent in SINGLE_AGENT_CONNECTORS.items():
-        if part in connector_label.lower():
-            return [agent]
-    return list(AGENTS)
+def access_for(editor, look, boss):
+    """{agent: "edit" or "look"} for one connector. editor: an agent, "boss", "everyone" or "nobody"."""
+    if editor not in EDITORS:
+        raise ValueError("Choose who may edit with this connector.")
+    editors = set(AGENTS) if editor == "everyone" else set() if editor == "nobody" else {boss if editor == "boss" else editor}
+    return {a: "edit" if a in editors else "look" for a in AGENTS if a in editors or look}
 
 
 def clean_config(data):
@@ -301,8 +303,10 @@ def clean_jobs(raw, config, servers, skill_names, existing, round_no, model_ids,
         elif model and model not in model_ids.get(worker, ()):
             notes.append(f"“{title}”: unknown model {model[:40]}, using the default.")
             model = ""
+        if not model and worker == config["boss"]["agent"]:
+            model = config["boss"]["model"]  # the boss's own work is done by the model the user chose as the boss
         job = {"id": job_id, "title": title, "worker": worker, "model": model, "brief": str(item["brief"]).strip(),
-               "connectors": [], "suggested": [], "offered": [], "skills": [], "web": False,
+               "connectors": [], "access": {}, "suggested": [], "offered": [], "skills": [], "web": False,
                "depends_on": item.get("depends_on") or [], "parent": parent["id"] if parent else None,
                "level": parent["level"] + 1 if parent else 0, "split": False,
                "round": round_no, "status": "Queued", "started": None, "ended": None, "output": "", "activity": [],
@@ -321,7 +325,11 @@ def clean_jobs(raw, config, servers, skill_names, existing, round_no, model_ids,
                 elif worker not in server["agents"]:
                     notes.append(f"“{title}”: {worker_name(worker)} may not use {server['label']}.")
                 elif server["label"] not in job["connectors"]:
+                    level = server["agents"][worker]
+                    if parent and parent["access"].get(server["label"]) == "look":
+                        level = "look"  # a helper never gets more than the job it helps
                     job["connectors"].append(server["label"])
+                    job["access"][server["label"]] = level
             job["suggested"] = list(dict.fromkeys(by_skill[str(s).lower()] for s in item.get("skills") or []
                                                if str(s).lower() in by_skill))[:3]
             job["web"] = bool(item.get("web")) and config["web"] and worker in WEB_AGENTS
@@ -389,6 +397,7 @@ class TeamRun:
         self.stop, self.lock, self.decided = threading.Event(), threading.RLock(), threading.Event()
         self.decision = None
         self.state, self.phase, self.report, self.started = "running", "planning", None, time.time()
+        self.start_notes = []
         self.jobs, self.summary, self.notes, self.answer, self.error, self.round = [], "", [], "", "", 0
         self.success = True  # the boss's own verdict on the finished mission
         self.workspace, self.folder = None, None
@@ -510,11 +519,30 @@ class TeamRun:
             lines.append(f'- "{worker}"{you}: {worker_name(worker)}. {m["role"]} Can: {tools}. {models}')
         return "\n".join(lines)
 
+    def integration(self):
+        """How finished work gets into the user's app: through the one who may edit it, by default the boss."""
+        boss = self.boss["agent"]
+        mine = [s["label"] for s in self.servers if s["agents"].get(boss) == "edit"]
+        others = {s["label"]: [w for w, level in s["agents"].items() if level == "edit" and w in self.config["members"]]
+                  for s in self.servers if s["label"] not in mine}
+        text = ("Workers deliver results as files and reports: research, models, pictures, code. You decide what is good enough, "
+                "and where and how it goes in.")
+        if mine:
+            text += (f" You are the editor of {', '.join(mine)}. When something has to change there, give yourself (worker "
+                     f'"{boss}") an integration job with that connector and `depends_on` all the jobs it uses. Its brief says '
+                     "what goes where, how to test it in the app, and what must not change. Others may look at the app to fit "
+                     "their work to it.")
+        for label, editors in others.items():
+            if editors:
+                text += f" In {label}, only {' and '.join(editors)} can make changes, so the integration job there goes to them."
+        return text
+
     def describe_connectors(self):
         rows = []
         for s in self.servers:
-            allowed = [w for w in s["agents"] if w in self.config["members"]]
-            rows.append(f"- {s['label']}: only for {', '.join(allowed)}" if allowed else f"- {s['label']}: nobody on this team may use it")
+            who = lambda level: ", ".join(w for w, l in s["agents"].items() if l == level and w in self.config["members"])
+            parts = [text + who(level) for level, text in (("edit", "can edit: "), ("look", "can only look: ")) if who(level)]
+            rows.append(f"- {s['label']}: {'; '.join(parts) or 'nobody on this team may use it'}")
         return "\n".join(rows) or "None."
 
     def describe_skills(self):
@@ -539,13 +567,13 @@ class TeamRun:
                                  {} if first else {j["id"]: j for j in self.jobs}, self.round, self.model_ids)
         with self.lock:
             self.jobs = jobs if first else self.jobs + jobs
-            self.notes = notes if first else (self.notes + notes)[-20:]
+            self.notes = self.start_notes + notes if first else (self.notes + notes)[-20:]
             self.summary = str(decision.get("summary") or self.summary).strip()[:1500]
         return jobs
 
     def plan(self):
         prompt = PLAN_PROMPT.format(boss=self.boss["agent"], max_jobs=MAX_JOBS_PER_ROUND, rounds=self.config["rounds"],
-                                    format=JOB_FORMAT, splitting=(
+                                    integration=self.integration(), format=JOB_FORMAT, splitting=(
                                         "\n- A worker may split its own job between helpers, so give out whole pieces of work, "
                                         "not crumbs." if self.config["helpers"] else ""), **self.common())
         extra = ""
@@ -576,6 +604,16 @@ class TeamRun:
             extra = CHANGE_PROMPT.format(plan=json.dumps(decision, ensure_ascii=False, indent=1), change=text)
 
     # ---- the workers ----
+    def prepare_connectors(self):
+        from . import connectors
+        if self.servers:
+            self.emit(self.boss, "activity", f"Checking what {', '.join(s['label'] for s in self.servers)} offers")
+        self.start_notes = connectors.learn_look_tools(self.vault, self.servers)
+
+    def servers_for(self, job):
+        from . import connectors
+        return connectors.for_agent([s for s in self.servers if s["label"] in job["connectors"]], job["worker"], job["access"])
+
     def prepare_folder(self):
         """Where workers save files: a branch of the repository, or a new folder under Missions/Files."""
         if self.repo:
@@ -609,6 +647,10 @@ class TeamRun:
         if helpers:
             inputs += ("\nYou split this job and your helpers are finished. Check their work, do what is missing, and finish the "
                        "job. Their files can stay in their folders: name them in your report.\n")
+        if job["worker"] == self.boss["agent"] and "edit" in job["access"].values() and job["depends_on"]:
+            inputs += ("\nYou lead this mission, and this is where the team's work comes together. Look at the app first. Check each "
+                       "result before you use it, decide where and how it fits, and adapt it. Leave out what is broken or doesn't "
+                       "fit. Test in the app. In your report, say for each result: used (where), changed (how) or left out (why).\n")
         offered, split = self.offer_skills(job), ""
         if self.may_split(job):
             split = SPLIT_PROMPT.format(limit=MAX_HELPERS, team=self.describe_team(job["worker"]),
@@ -620,7 +662,15 @@ class TeamRun:
         if job["web"]:
             can += ". You can search the web; give the source URLs"
         if job["connectors"]:
-            can += f". You can use these connectors (live apps): {', '.join(job['connectors'])}. Check the result in the app itself"
+            for level, text in (("edit", "You can work in these live apps through their connectors: {}. Check the result in the app itself"),
+                                ("look", "You can look at these live apps through their connectors, but not change them: {}. When a "
+                                         "change is needed, describe it exactly or save it as a file for the editor")):
+                names = ", ".join(c for c in job["connectors"] if job["access"].get(c) == level)
+                if names:
+                    can += ". " + text.format(names)
+            for server in self.servers_for(job):
+                if server.get("tools"):
+                    can += f". In {server['label']} you have only these tools: {', '.join(server['tools'])}. Calling another one ends your turn"
         if self.repo:
             place = (f"You work in a Git worktree at {folder}. Change files only there. Others may be editing it too, so touch "
                      "only what your job needs, and never commit, push or switch branches: Mission Control does that")
@@ -701,7 +751,7 @@ class TeamRun:
                 elif left is not None and left <= 0.01:
                     status, reply = "Skipped", f"The ${self.config['budget']:.2f} budget is used up."
                 else:
-                    servers = [s for s in self.servers if s["label"] in job["connectors"] and job["worker"] in s["agents"]]
+                    servers = self.servers_for(job)
                     status, reply = core.run_agent(
                         job["worker"], executable, self.mission, {"angle": job["title"], "model": job["model"]}, "", None,
                         self.stop, self.photos, servers, lambda kind, value: self.emit(job, kind, value),
@@ -730,8 +780,16 @@ class TeamRun:
         self.set_job(job, status, reply)
 
     def run_jobs(self):
-        """Run this round's jobs, in dependency order, never two on the same connector."""
-        threads, busy = {}, {}
+        """Run this round's jobs, in dependency order. While a job edits with a connector, no other job uses it."""
+        threads = {}
+
+        def clash(job, live):
+            for other in (by_id[i] for i in live):
+                for name in set(job["connectors"]) & set(other["connectors"]):
+                    if "edit" in (job["access"].get(name), other["access"].get(name)):
+                        return True
+            return False
+
         while True:
             with self.lock:
                 by_id = {j["id"]: j for j in self.jobs}
@@ -741,7 +799,6 @@ class TeamRun:
                 queued = [j for j in self.jobs if j["status"] == "Queued"]
                 waiting = any(j["status"] == "Waiting" for j in self.jobs)
             live = {i for i, thread in threads.items() if thread.is_alive()}
-            busy = {name: i for name, i in busy.items() if i in live}
             if not live and (not (queued or waiting) or self.stop.is_set()):
                 break
             for job in queued if not self.stop.is_set() else ():
@@ -749,8 +806,7 @@ class TeamRun:
                 failed = [d for d in deps if d["ended"] and d["status"] not in OK]
                 if failed:
                     self.set_job(job, "Skipped", f"“{failed[0]['title']}” didn't finish, and this job needs it.")
-                elif len(live) < PARALLEL and all(d["ended"] for d in deps) and not set(job["connectors"]) & set(busy):
-                    busy.update({name: job["id"] for name in job["connectors"]})
+                elif len(live) < PARALLEL and all(d["ended"] for d in deps) and not clash(job, live):
                     threads[job["id"]] = threading.Thread(target=self.run_job, args=(job,), daemon=True)
                     threads[job["id"]].start()
                     live.add(job["id"])
@@ -809,6 +865,7 @@ class TeamRun:
     def work(self):
         try:
             self.round = 1
+            self.prepare_connectors()
             go = self.plan()
             if go:
                 self.prepare_folder()
@@ -898,7 +955,7 @@ def save_report(run, state):
         rows = ["| Job | Worker | Tools | Status |", "|---|---|---|---|"]
         cell = lambda value: str(value).replace("|", "/")
         for j in run.jobs:
-            tools = ", ".join([*j["connectors"], *j["skills"], *(["web"] if j["web"] else [])]) or "—"
+            tools = ", ".join([*(f"{c} ({j['access'].get(c, 'edit')})" for c in j["connectors"]), *j["skills"], *(["web"] if j["web"] else [])]) or "—"
             rows.append(f"| {'↳ ' * j['level']}{cell(j['title'])} | {worker_name(j['worker'])}{' · ' + j['model'] if j['model'] else ''} | {cell(tools)} | {j['status']} |")
         parts.append(f"## Plan\n\n{run.summary}\n\n" + "\n".join(rows))
     files = [f for j in run.jobs for f in j["files"]]

@@ -21,15 +21,43 @@ const memberOf = (id) => ({ on: true, role: S.teamInfo?.roles[id] || "", model: 
 const teamBusy = (id) => (S.run.jobs || []).find((j) => isLive(j.status) && j.status === "Running" && (j.worker === id || (j.worker === "images" && id === "antigravity")))
   || (S.run.boss?.agent === id && S.run.boss.status === "Running" ? S.run.boss : null);
 
+/* A project keeps its own connector choices in its note; without a project they are kept in this window. */
+const teamProject = () => (S.projects || []).find((p) => p.file === S.projectSel) || null;
+
 /* the same connector can be set up in several CLIs; show it once */
 function teamConnectors() {
   const seen = new Map();
   for (const c of S.connectors.filter((x) => x.enabled)) if (!seen.has(c.name.toLowerCase())) seen.set(c.name.toLowerCase(), c);
+  const own = teamProject()?.connectors;
   return [...seen.values()].map((c) => {
-    const saved = S.team.connectors[c.name] || {};
-    return { ...c, on: !!saved.on, agents: saved.agents || S.teamInfo?.connectorAgents[c.name] || S.agents.map((a) => a.id) };
+    const mine = own?.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+    const saved = own ? { on: !!mine, ...mine } : S.team.connectors[c.name] || {};
+    // older versions kept a list of agents that had full access
+    const editor = saved.editor || (saved.agents?.length === 1 ? saved.agents[0] : saved.agents?.length > 1 ? "everyone" : "boss");
+    return { ...c, on: !!saved.on, editor, look: saved.look !== false };
   });
 }
+
+let projectSave = null;
+function setConnector(name, change) {
+  const next = teamConnectors().map((c) => c.name === name ? { ...c, ...change } : c);
+  const project = teamProject();
+  if (!project) {
+    const c = next.find((x) => x.name === name);
+    S.team.connectors[name] = { on: c.on, editor: c.editor, look: c.look };
+    return saveTeam();
+  }
+  project.connectors = next.filter((c) => c.on).map(({ name: n, editor, look }) => ({ name: n, editor, look }));
+  renderTeamPill();
+  clearTimeout(projectSave);
+  projectSave = setTimeout(() => api(`/api/projects/${encodeURIComponent(project.file)}`, { method: "PATCH", body: { connectors: project.connectors } })
+    .catch((e) => toast(e.message, "error")), 400);
+}
+
+const connectorRule = (c) => {
+  const who = { boss: "the boss edits", everyone: "everyone edits", nobody: "nobody edits" }[c.editor] || `${agentById(c.editor)?.name || c.editor} edits`;
+  return `${who}${c.look && c.editor !== "everyone" ? ", others look" : ""}`;
+};
 
 /* ================= composer ================= */
 function applyMissionMode(mode) {
@@ -70,7 +98,7 @@ function teamPayload(mission) {
   for (const w of teamWorkers()) { const m = memberOf(w.id); if (w.found && m.on) members[w.id] = m; }
   return { mission, boss: S.team.boss, members, web: S.team.web, approve: S.team.approve, minutes: S.team.minutes,
     budget: S.team.budget || null, rounds: S.team.rounds, helpers: S.team.helpers,
-    connectors: teamConnectors().filter((c) => c.on).map((c) => ({ id: c.id, agents: c.agents })),
+    connectors: teamConnectors().filter((c) => c.on).map((c) => ({ id: c.id, editor: c.editor, look: c.look })),
     photos: S.photos.map((p) => p.id), project: S.projectSel || null, repo: S.repoSel || null };
 }
 
@@ -108,10 +136,11 @@ function teamModal() {
       ${conns.length ? `<div class="tm-rows">${conns.map((c) => `
         <div class="tm-row uses ${c.on ? "" : "off"}">
           <label class="pick"><input type="checkbox" data-tm-conn="${esc(c.name)}" ${c.on ? "checked" : ""}><b>${esc(c.name)}</b></label>
-          <div class="tm-who" role="group" aria-label="Who may use ${esc(c.name)}">${S.agents.map((a) => `<button type="button" class="agent-toggle ${c.agents.includes(a.id) ? "on" : ""}" style="--agent:${a.color}"
-            data-tm-who="${esc(c.name)}" data-agent-id="${a.id}" aria-pressed="${c.agents.includes(a.id)}"><span class="mini">${esc(a.name[0])}</span>${esc(a.name)}</button>`).join("")}</div>
+          <select data-tm-editor="${esc(c.name)}" aria-label="Who may change things in ${esc(c.name)}">${[["boss", "The boss edits"], ...S.agents.map((a) => [a.id, `${a.name} edits`]), ["everyone", "Everyone edits, one at a time"], ["nobody", "Nobody edits"]]
+            .map(([v, l]) => `<option value="${v}" ${v === c.editor ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+          <label class="pick"><input type="checkbox" data-tm-look="${esc(c.name)}" ${c.look ? "checked" : ""}>Others may look<small>${lookNote(c)}</small></label>
         </div>`).join("")}</div>
-        <p class="small-note muted">A connector lets a worker act in that app, so its changes there are real. Two jobs never use the same one at once.</p>`
+        <p class="small-note muted">Changes in a connected app are real. The others hand in research, models and code; the editor decides what goes in and where. Looking is limited to the tools the app itself marks as read-only.${teamProject() ? ` These choices are saved in the project <b>${esc(teamProject().name)}</b>.` : ""}</p>`
         : `<p class="small-note muted">No connectors found. Add one on the Connectors screen.</p>`}
       <div class="section-title">Skills</div>
       <p class="tm-skills">${S.teamInfo?.skillsOn ?? "?"} skills are on. For every job, the worker sees the few that fit and picks what to use. <button type="button" class="link" data-tm-skills>Open the Skills list</button></p>
@@ -129,17 +158,20 @@ function teamModal() {
     </div>`);
 }
 
+function lookNote(c) {
+  const tools = S.teamInfo?.connectorLook?.[c.name];
+  return !tools ? "" : tools.length ? `${tools.length} look-only tools` : "it marks none, so only the editor gets in";
+}
+
 function onTeamInput(e) {
   const t = e.target, d = t.dataset;
   const member = (id, change) => { S.team.members[id] = { ...memberOf(id), ...change }; };
-  const conn = (name, change) => {
-    const c = teamConnectors().find((x) => x.name === name);
-    S.team.connectors[name] = { on: c.on, agents: c.agents, ...change };
-  };
   if (d.tmOn) member(d.tmOn, { on: t.checked });
   else if (d.tmRole) member(d.tmRole, { role: t.value });
   else if (d.tmModel) member(d.tmModel, { model: t.value });
-  else if (d.tmConn) { conn(d.tmConn, { on: t.checked }); t.closest(".tm-row").classList.toggle("off", !t.checked); }
+  else if (d.tmConn) { t.closest(".tm-row").classList.toggle("off", !t.checked); return setConnector(d.tmConn, { on: t.checked }); }
+  else if (d.tmEditor) return setConnector(d.tmEditor, { editor: t.value });
+  else if (d.tmLook) return setConnector(d.tmLook, { look: t.checked });
   else if (d.tmOpt) S.team[d.tmOpt] = t.type === "checkbox" ? t.checked : t.value === "" ? "" : Number(t.value);
   else return;
   saveTeam();
@@ -189,7 +221,7 @@ function jobCardHTML(j) {
         <span class="timer" data-job-timer="${esc(j.id)}">${jobTime(j)}</span>
         ${planned ? "" : `<span class="status ${statusClass(j.status)}"><i></i>${esc(waits[j.status] || j.status)}</span>`}</header>
       ${j.connectors.length || chips.length || j.web || j.depends_on.length ? `<div class="tr-tags">
-        ${j.connectors.map((c) => `<span class="chip mc" title="Connector">${esc(c)}</span>`).join("")}${j.web ? `<span class="chip plain">Web</span>` : ""}
+        ${j.connectors.map((c) => `<span class="chip ${j.access?.[c] === "look" ? "plain" : "mc"}" title="${j.access?.[c] === "look" ? "May only look in this app" : "May change things in this app"}">${esc(c)} · ${j.access?.[c] === "look" ? "looks" : "edits"}</span>`).join("")}${j.web ? `<span class="chip plain">Web</span>` : ""}
         ${chips.map((s) => `<span class="chip plain" title="${planned ? "Skill the boss suggests; the worker decides" : "Skill this worker chose"}">${esc(s)}</span>`).join("")}
         ${j.depends_on.length ? `<small class="muted">after ${esc(j.depends_on.map(title).join(", "))}</small>` : ""}</div>` : ""}
       ${planned ? `<div class="tr-brief">${md(j.brief)}</div>` : `<details class="tr-more"><summary>What the boss asked for</summary><div class="tr-brief">${md(j.brief)}</div></details>`}
@@ -278,14 +310,6 @@ function onTeamEvent(ev) {
   $("#modal").addEventListener("input", (e) => { if (e.target.closest("#teamModal")) onTeamInput(e); });
   $("#modal").addEventListener("click", (e) => {
     if (e.target.closest("[data-tm-skills]")) { closeModal(); return setView("skills"); }
-    const b = e.target.closest("[data-tm-who]");
-    if (!b) return;
-    const c = teamConnectors().find((x) => x.name === b.dataset.tmWho);
-    const agents = c.agents.includes(b.dataset.agentId) ? c.agents.filter((x) => x !== b.dataset.agentId) : [...c.agents, b.dataset.agentId];
-    S.team.connectors[c.name] = { on: c.on, agents };
-    b.classList.toggle("on", agents.includes(b.dataset.agentId));
-    b.setAttribute("aria-pressed", agents.includes(b.dataset.agentId));
-    saveTeam();
   });
   $("#teamRun").addEventListener("click", async (e) => {
     const decide = e.target.closest("[data-team-decide]");

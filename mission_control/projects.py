@@ -14,7 +14,22 @@ from .core import AGENTS
 FOLDER = "Projects"
 STATUSES = ["active", "paused", "done"]
 SECTIONS = {"summary": "Summary", "state": "Current state", "next": "Next step", "notes": "Notes"}
-META_FIELDS = {"status", "repo", "agents", "mode"}
+META_FIELDS = {"status", "repo", "agents", "mode", "connectors"}
+CONNECTOR = re.compile(r"\s*(.+?)\s*\((boss|everyone|nobody|codex|claude|antigravity|copilot) edits?(, others look)?\)\s*$")
+
+
+def parse_connectors(text):
+    """`stage (boss edits, others look); other (codex edits)` -> [{name, editor, look}]. Readable in Obsidian too."""
+    found = [CONNECTOR.match(part) for part in (text or "").split(";")]
+    return [{"name": m.group(1), "editor": m.group(2), "look": bool(m.group(3))} for m in found if m]
+
+
+def format_connectors(items):
+    parts = [f"{str(c['name']).replace(';', ' ')} ({c.get('editor') or 'boss'} edits{', others look' if c.get('look') else ''})"
+             for c in items or [] if c.get("name")]
+    if len(parse_connectors("; ".join(parts))) != len(parts):
+        raise ValueError("Choose who may edit with each connector.")
+    return "; ".join(parts)
 
 
 def _folder(vault):
@@ -104,6 +119,7 @@ def _summary(vault, path):
         "status": meta.get("status", "active") if meta.get("status") in STATUSES else "active",
         "repo": meta.get("repo", ""), "mode": meta.get("mode", "build" if meta.get("repo") else "advise"),
         "agents": [a.strip() for a in (meta.get("agents") or "").strip("[]").split(",") if a.strip()],
+        "connectors": parse_connectors(meta["connectors"]) if "connectors" in meta else None,
         "lastMission": meta.get("last_mission", ""), "updated": meta.get("updated", ""),
         "summary": notes.section(body, SECTIONS["summary"]), "next": notes.section(body, SECTIONS["next"]),
         "openTasks": sum(t["status"] != "done" for t in tasks), "modified": path.stat().st_mtime,
@@ -163,6 +179,8 @@ def update_project(vault, name, fields):
         value = fields[key]
         if key == "agents" and isinstance(value, list):
             value = ", ".join(value)
+        if key == "connectors":
+            value = format_connectors(value)
         if key == "status" and value not in STATUSES:
             raise ValueError("Status must be active, paused or done.")
         meta_updates[key] = value or ""

@@ -54,14 +54,14 @@ function renderBossSelect() {
     return `<optgroup label="${esc(a.name)}">${options.map(([id, label]) =>
       `<option value="${esc(`${a.id}|${id}`)}" ${`${a.id}|${id}` === value ? "selected" : ""}>${esc(label)}</option>`).join("")}</optgroup>`;
   }).join("");
-  sel.innerHTML = groups || `<option>No agents found</option>`;
+  sel.innerHTML = groups || `<option>${S.agents.length ? "No agents found" : "Finding agents…"}</option>`;
   renderTeamPill();
 }
 
 function renderTeamPill() {
   const on = teamWorkers().filter((w) => w.found && (memberOf(w.id).on || w.id === S.team.boss.agent));
   const tools = teamConnectors().filter((c) => c.on);
-  $("#teamPillText").textContent = `${on.length} on the team · ${tools.length ? tools.map((c) => c.name).join(", ") : "no connectors"}`;
+  $("#teamPillText").textContent = !S.agents.length ? "Team & tools" : `${on.length} on the team · ${tools.length ? tools.map((c) => c.name).join(", ") : "no connectors"}`;
   $("#teamPill").classList.toggle("active", tools.length > 0);
 }
 

@@ -13,8 +13,14 @@ ROOT = Path(__file__).resolve().parents[1]
 ICON = ROOT / "mission_control" / "web" / "icon.ico"
 
 
+SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+
 def draw_icon(size=256):
-    scale = 4
+    """The logo from web/icon.svg: an M of five linked circles, the largest one being the boss.
+    Small sizes get thicker lines, which would otherwise fade to less than a pixel."""
+    scale = max(4, 512 // size)
+    line = {16: 5.2, 24: 4.6, 32: 4.2}.get(size, 3.4)
     big = size * scale
     gradient = Image.new("RGBA", (big, big))
     top, bottom = (157, 140, 255), (91, 140, 255)
@@ -30,11 +36,17 @@ def draw_icon(size=256):
     d = ImageDraw.Draw(icon)
     u = big / 64
     white = (255, 255, 255, 255)
-    for (x1, y1, x2, y2) in [(32, 25, 32, 14), (26, 36, 16.5, 41.5), (38, 36, 47.5, 41.5)]:
-        d.line((x1 * u, y1 * u, x2 * u, y2 * u), fill=white, width=int(4 * u))
-    for (cx, cy, r) in [(32, 32, 7), (32, 12, 5), (14.5, 42.5, 5), (49.5, 42.5, 5)]:
+    left, right = 12.9, 51.1
+    points = [(left, right), (left, left), (32, 32), (right, left), (right, right)]
+    d.line([(x * u, y * u) for x, y in points], fill=white, width=round(line * u), joint="curve")
+    for (cx, cy), r in zip(points, (4.95, 4.95, 8, 4.95, 4.95)):
         d.ellipse(((cx - r) * u, (cy - r) * u, (cx + r) * u, (cy + r) * u), fill=white)
     return icon.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def save_icon():
+    images = {size: draw_icon(size) for size in SIZES}
+    images[256].save(ICON, sizes=[(s, s) for s in SIZES], append_images=[images[s] for s in SIZES[:-1]])
 
 
 def make_shortcut(link, target, arguments, workdir, icon):
@@ -55,7 +67,7 @@ def folder(name):
 
 
 def main():
-    draw_icon().save(ICON, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    save_icon()
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     if not pythonw.is_file():
         pythonw = Path(sys.executable)

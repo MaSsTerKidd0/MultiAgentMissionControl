@@ -55,7 +55,8 @@ COPILOT_MODELS = [{"id": "auto", "label": "Auto (Copilot picks)"}]
 COPILOT_EFFORTS = ["low", "medium", "high", "xhigh"]
 CLAUDE_MODELS = [
     {"id": "opus", "label": "Opus (latest)"}, {"id": "sonnet", "label": "Sonnet (latest)"},
-    {"id": "haiku", "label": "Haiku (latest)"}, {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
+    {"id": "haiku", "label": "Haiku (latest)"}, {"id": "claude-opus-5-6", "label": "Claude Opus 5.6"},
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"}, {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5"},
     {"id": "claude-fable-5-2", "label": "Claude Fable 5.2"},
 ]
@@ -324,11 +325,12 @@ def build_payload(mission, angle, memory, handoff, photos, servers=(), workspace
 # ---------------- one agent ----------------
 
 def run_agent(agent_id, executable, mission, options, memory, handoff, stop, photos, servers, emit,
-              workspace=None, budget=None, timeout=TIMEOUT_SECONDS, payload=None):
+              workspace=None, budget=None, timeout=TIMEOUT_SECONDS, payload=None, web=False):
     """Returns (status, reply). emit(kind, value) streams 'delta' text, 'activity' lines and 'usage' dicts.
 
     workspace: {"path", "branch"} runs a build mission with write access to that Git worktree only.
-    payload: a ready prompt (used by the synthesizer) instead of the mission template.
+    payload: a ready prompt (used by the synthesizer and boss teams) instead of the mission template.
+    web: allow the CLI's own web search (Codex, Claude and Antigravity).
     """
     from . import connectors
 
@@ -343,7 +345,7 @@ def run_agent(agent_id, executable, mission, options, memory, handoff, stop, pho
         if stop.is_set():
             return "Stopped", "The run was stopped before this agent started."
 
-        if agent_id == "antigravity" and (photos or servers or workspace):
+        if agent_id == "antigravity" and (photos or servers or workspace or web):
             emit("activity", "Opening an ACP session" + (" with connectors" if servers else "") +
                  (" and images" if photos else "") + (" in the worktree" if workspace else ""))
 
@@ -356,7 +358,7 @@ def run_agent(agent_id, executable, mission, options, memory, handoff, stop, pho
                                           on_text=lambda text: emit("delta", text),
                                           servers=connectors.for_acp(servers), model=model or None,
                                           on_activity=activity, on_usage=on_usage,
-                                          mode="accept-edits" if workspace else None,
+                                          mode="accept-edits" if workspace else "default" if web else None,
                                           allow_read_commands=bool(workspace))
 
         if agent_id == "codex":
@@ -376,7 +378,8 @@ def run_agent(agent_id, executable, mission, options, memory, handoff, stop, pho
                         "-c", "sandbox_workspace_write.exclude_slash_tmp=true"]
                        if workspace else ["--sandbox", "read-only"])
             turn_over = threading.Event()
-            command = [executable, "-a", "never", "exec", *sandbox, "--ephemeral", "--json",
+            command = [executable, "-a", "never", *(["--search"] if web else []), "exec", *sandbox,
+                       "--skip-git-repo-check", "--ephemeral", "--json",
                        "-c", f"mcp_servers={connectors.for_codex(servers)}", "-o", str(last)]
             if model:
                 command += ["-m", model]
@@ -432,13 +435,18 @@ def run_agent(agent_id, executable, mission, options, memory, handoff, stop, pho
 
         elif agent_id == "claude":
             file_tools = ["Read", "Edit", "Write", "Glob", "Grep"] if workspace else []
-            command = [executable, "-p", "--tools", ",".join(file_tools)]
-            allowed = file_tools + [f"mcp__{s['name']}" for s in servers]
+            web_tools = ["WebSearch", "WebFetch"] if web else []
+            command = [executable, "-p", "--tools", ",".join(file_tools + web_tools)]
+            allowed = web_tools + [f"mcp__{s['name']}" for s in servers]
             if servers:
                 config = Path(scratch) / "mission-mcp.json"
                 config.write_text(json.dumps(connectors.for_claude(servers)), encoding="utf-8")
                 command += ["--mcp-config", str(config)]
-            if allowed:
+            if workspace:  # acceptEdits keeps file reads and edits inside cwd; allowing "Write" by name would not
+                command += ["--permission-mode", "acceptEdits", "--strict-mcp-config"]
+                if allowed:
+                    command += ["--allowedTools", ",".join(allowed)]
+            elif allowed:
                 command += ["--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", ",".join(allowed)]
             else:  # no tools at all; dontAsk denies anything else ("plan" mode nudges Claude to write plan files)
                 command += ["--permission-mode", "dontAsk", "--disallowedTools", "mcp__*", "--strict-mcp-config"]
@@ -480,7 +488,8 @@ def run_agent(agent_id, executable, mission, options, memory, handoff, stop, pho
                             if name.startswith("mcp__"):
                                 activity(f"Connector · {name} {json.dumps(tool_input)[:160]}")
                             else:
-                                target = str(tool_input.get("file_path") or tool_input.get("pattern") or "")
+                                target = str(tool_input.get("file_path") or tool_input.get("pattern")
+                                             or tool_input.get("query") or tool_input.get("url") or "")
                                 if workspace and target.lower().startswith(workspace["path"].lower()):
                                     target = target[len(workspace["path"]):].lstrip("\\/") or "."
                                 activity(f"{name} · {target}")
@@ -703,6 +712,9 @@ class Run:
                     "photos": [p.path.name for p in self.photos], "connectors": [s["label"] for s in self.servers],
                     "synthesis": json.loads(json.dumps(self.synthesis)),
                     "lanes": json.loads(json.dumps(self.lanes))}
+
+    def outcome_line(self):
+        return ", ".join(f"{AGENTS[a]['name']} {lane['status']}" for a, lane in self.lanes.items())
 
     def publish(self, payload):
         self.broker.publish({"run": self.id, **payload})

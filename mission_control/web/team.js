@@ -1,0 +1,314 @@
+"use strict";
+/* Mission Control — Boss missions: pick one model as the boss; it plans, gives jobs to the others and checks them.
+   Loaded after app.js and features.js. */
+
+const IMG_FILE = /\.(png|jpe?g|webp|gif)$/i;
+const PHASES = { planning: "Making the plan", approval: "Waiting for your OK", working: "Team at work",
+  reviewing: "Checking the work", saving: "Saving", finished: "Finished" };
+
+Object.assign(S, {
+  missionMode: store.get("missionMode", "boss"),
+  team: { boss: { agent: "claude", model: "", effort: "" }, members: {}, connectors: {}, skillsOff: [], web: true, approve: true,
+    minutes: 20, budget: "", rounds: 3, ...store.get("team", {}) },
+  teamInfo: null,
+});
+const saveTeam = () => { store.set("team", S.team); renderTeamPill(); };
+const workerInfo = (id) => id === "images"
+  ? { id, name: S.teamInfo?.images.name || "Nano Banana", color: S.teamInfo?.images.color || "#a8841a", found: !!agentById("antigravity")?.found, models: [] }
+  : agentById(id) || { id, name: id, color: "var(--faint)", found: false, models: [] };
+const teamWorkers = () => [...S.agents.map((a) => a.id), "images"].map(workerInfo);
+const memberOf = (id) => ({ on: true, role: S.teamInfo?.roles[id] || "", model: "", ...(S.team.members[id] || {}) });
+const teamBusy = (id) => (S.run.jobs || []).find((j) => isLive(j.status) && j.status === "Running" && (j.worker === id || (j.worker === "images" && id === "antigravity")))
+  || (S.run.boss?.agent === id && S.run.boss.status === "Running" ? S.run.boss : null);
+
+/* the same connector can be set up in several CLIs; show it once */
+function teamConnectors() {
+  const seen = new Map();
+  for (const c of S.connectors.filter((x) => x.enabled)) if (!seen.has(c.name.toLowerCase())) seen.set(c.name.toLowerCase(), c);
+  return [...seen.values()].map((c) => {
+    const saved = S.team.connectors[c.name] || {};
+    return { ...c, on: !!saved.on, agents: saved.agents || S.teamInfo?.connectorAgents[c.name] || S.agents.map((a) => a.id) };
+  });
+}
+
+/* ================= composer ================= */
+function applyMissionMode(mode) {
+  S.missionMode = mode;
+  store.set("missionMode", mode);
+  $("#view-mission").classList.toggle("boss-mode", mode === "boss");
+  $$("#missionMode button").forEach((b) => { b.classList.toggle("on", b.dataset.mode === mode); b.setAttribute("aria-pressed", b.dataset.mode === mode); });
+  $("#missionLead").textContent = mode === "boss"
+    ? "Pick a boss and say what you want. The boss gives jobs to the other models and checks their work."
+    : "Every agent you turn on answers the same mission from its own angle.";
+  $("#missionInput").placeholder = mode === "boss" ? "What do you want made?  Drop, paste or attach images…" : "What should the agents work on?  Drop, paste or attach images…";
+}
+
+function renderBossSelect() {
+  const sel = $("#bossSelect");
+  const { agent, model } = S.team.boss;
+  const value = `${agent}|${model}`;
+  const groups = S.agents.filter((a) => a.found).map((a) => {
+    const dflt = a.models?.find((m) => m.id === a.defaultModel)?.label;
+    const options = [["", `${a.name} · ${dflt || "default model"}`], ...(a.models || []).map((m) => [m.id, `${a.name} · ${m.label}`])];
+    if (a.id === agent && model && !options.some(([id]) => id === model)) options.push([model, `${a.name} · ${model}`]);
+    return `<optgroup label="${esc(a.name)}">${options.map(([id, label]) =>
+      `<option value="${esc(`${a.id}|${id}`)}" ${`${a.id}|${id}` === value ? "selected" : ""}>${esc(label)}</option>`).join("")}</optgroup>`;
+  }).join("");
+  sel.innerHTML = groups || `<option>No agents found</option>`;
+  renderTeamPill();
+}
+
+function renderTeamPill() {
+  const on = teamWorkers().filter((w) => w.found && (memberOf(w.id).on || w.id === S.team.boss.agent));
+  const tools = teamConnectors().filter((c) => c.on);
+  $("#teamPillText").textContent = `${on.length} on the team · ${tools.length ? tools.map((c) => c.name).join(", ") : "no connectors"}`;
+  $("#teamPill").classList.toggle("active", tools.length > 0);
+}
+
+function teamPayload(mission) {
+  const members = {};
+  for (const w of teamWorkers()) { const m = memberOf(w.id); if (w.found && m.on) members[w.id] = m; }
+  return { mission, boss: S.team.boss, members, web: S.team.web, approve: S.team.approve, minutes: S.team.minutes,
+    budget: S.team.budget || null, rounds: S.team.rounds, skillsOff: S.team.skillsOff,
+    connectors: teamConnectors().filter((c) => c.on).map((c) => ({ id: c.id, agents: c.agents })),
+    photos: S.photos.map((p) => p.id), project: S.projectSel || null, repo: S.repoSel || null };
+}
+
+async function startTeamRun() {
+  const mission = $("#missionInput").value.trim();
+  if (!mission) { toast("Write a mission first", "error"); $("#missionInput").focus(); return; }
+  if (S.photos.some((p) => p.loading)) { toast("Photos are still uploading — one moment"); return; }
+  if (runActive()) { toast("A mission is already running", "error"); return; }
+  $("#runBtn").disabled = true;
+  try {
+    const snap = await api("/api/team/run", { body: teamPayload(mission) });
+    if (S.run?.id !== snap.id) S.run = snap;
+    renderRun();
+  } catch (e) { toast(e.message, "error"); } finally { $("#runBtn").disabled = runActive(); }
+}
+
+/* ================= team & tools ================= */
+function teamModal() {
+  const conns = teamConnectors();
+  const skillsOff = new Set(S.team.skillsOff);
+  const skills = S.teamInfo?.skills || [];
+  openModal(`
+    <div class="modal wide" id="teamModal" role="dialog" aria-label="Team and tools">
+      <h2>Team and tools</h2>
+      <p>The boss chooses from these for each job. Your choices are kept for next time.</p>
+      <div class="section-title">Workers</div>
+      <div class="tm-rows">${teamWorkers().map((w) => {
+        const m = memberOf(w.id), boss = w.id === S.team.boss.agent;
+        return `<div class="tm-row" style="--agent:${w.color}">
+          <label class="pick"><input type="checkbox" data-tm-on="${w.id}" ${w.found && (m.on || boss) ? "checked" : ""} ${w.found && !boss ? "" : "disabled"}>
+            <span class="mini">${esc(w.name[0])}</span><b>${esc(w.name)}</b>${boss ? `<span class="chip mc">Boss</span>` : w.found ? "" : `<span class="chip plain">Not installed</span>`}</label>
+          <input data-tm-role="${w.id}" value="${esc(m.role)}" maxlength="300" aria-label="What ${esc(w.name)} is good at" ${w.found ? "" : "disabled"}>
+          ${w.id === "images" ? `<span class="muted small-note">Makes picture files</span>` : `<select data-tm-model="${w.id}" aria-label="Model for ${esc(w.name)}" ${w.found ? "" : "disabled"}>
+            <option value="">Boss picks the model</option>${(w.models || []).map((x) => `<option value="${esc(x.id)}" ${x.id === m.model ? "selected" : ""}>${esc(x.label)}</option>`).join("")}</select>`}
+        </div>`; }).join("")}</div>
+      <div class="section-title">Connectors</div>
+      ${conns.length ? `<div class="tm-rows">${conns.map((c) => `
+        <div class="tm-row uses ${c.on ? "" : "off"}">
+          <label class="pick"><input type="checkbox" data-tm-conn="${esc(c.name)}" ${c.on ? "checked" : ""}><b>${esc(c.name)}</b></label>
+          <div class="tm-who" role="group" aria-label="Who may use ${esc(c.name)}">${S.agents.map((a) => `<button type="button" class="agent-toggle ${c.agents.includes(a.id) ? "on" : ""}" style="--agent:${a.color}"
+            data-tm-who="${esc(c.name)}" data-agent-id="${a.id}" aria-pressed="${c.agents.includes(a.id)}"><span class="mini">${esc(a.name[0])}</span>${esc(a.name)}</button>`).join("")}</div>
+        </div>`).join("")}</div>
+        <p class="small-note muted">A connector lets a worker act in that app, so its changes there are real. Two jobs never use the same one at once.</p>`
+        : `<p class="small-note muted">No connectors found. Add one on the Connectors screen.</p>`}
+      <details class="tm-skills"><summary>Skills <span class="muted" id="tmSkillCount">${skills.filter((s) => !skillsOff.has(s.name)).length} of ${skills.length} on</span></summary>
+        <div class="tm-skill-list">${skills.map((s) => `<label class="pick" title="${esc(s.about)}"><input type="checkbox" data-tm-skill="${esc(s.name)}" ${skillsOff.has(s.name) ? "" : "checked"}>
+          <span><b>${esc(s.name)}</b><small>${esc(s.about)}</small></span></label>`).join("")}</div></details>
+      <div class="section-title">How it runs</div>
+      <label class="pick"><input type="checkbox" data-tm-opt="approve" ${S.team.approve ? "checked" : ""}>Show me the plan before work starts</label>
+      <label class="pick"><input type="checkbox" data-tm-opt="web" ${S.team.web ? "checked" : ""}>Workers may search the web</label>
+      <div class="tm-limits">
+        <label class="field"><span>Minutes per job</span><input type="number" min="1" max="120" data-tm-opt="minutes" value="${esc(S.team.minutes)}"></label>
+        <label class="field"><span>Rounds of work</span><input type="number" min="1" max="5" data-tm-opt="rounds" value="${esc(S.team.rounds)}"></label>
+        <label class="field"><span>Budget in $ (Claude only)</span><input type="number" min="0.05" max="100" step="0.05" placeholder="none" data-tm-opt="budget" value="${esc(S.team.budget)}"></label>
+      </div>
+      <footer><button class="btn primary" data-close>Done</button></footer>
+    </div>`);
+}
+
+function onTeamInput(e) {
+  const t = e.target, d = t.dataset;
+  const member = (id, change) => { S.team.members[id] = { ...memberOf(id), ...change }; };
+  const conn = (name, change) => {
+    const c = teamConnectors().find((x) => x.name === name);
+    S.team.connectors[name] = { on: c.on, agents: c.agents, ...change };
+  };
+  if (d.tmOn) member(d.tmOn, { on: t.checked });
+  else if (d.tmRole) member(d.tmRole, { role: t.value });
+  else if (d.tmModel) member(d.tmModel, { model: t.value });
+  else if (d.tmConn) { conn(d.tmConn, { on: t.checked }); t.closest(".tm-row").classList.toggle("off", !t.checked); }
+  else if (d.tmSkill) {
+    const off = new Set(S.team.skillsOff);
+    if (t.checked) off.delete(d.tmSkill); else off.add(d.tmSkill);
+    S.team.skillsOff = [...off];
+    $("#tmSkillCount").textContent = `${$$("[data-tm-skill]").filter((x) => x.checked).length} of ${$$("[data-tm-skill]").length} on`;
+  } else if (d.tmOpt) S.team[d.tmOpt] = t.type === "checkbox" ? t.checked : t.value === "" ? "" : Number(t.value);
+  else return;
+  saveTeam();
+}
+
+/* ================= the running mission ================= */
+const jobTime = (j) => j.started ? fmtSecs((j.ended || Date.now() / 1000) - j.started) : "";
+const fileUrl = (path) => vaultImg(`${S.run.folder}/${path}`);
+
+function bossCardHTML(run) {
+  const a = workerInfo(run.boss.agent);
+  const model = run.boss.model ? a.models?.find((m) => m.id === run.boss.model)?.label || run.boss.model : "default model";
+  const live = runActive() && ["planning", "reviewing"].includes(run.phase);
+  const last = run.boss.activity[run.boss.activity.length - 1];
+  return `
+    <article class="tr-boss" style="--agent:${a.color}">
+      <header><span class="avatar">${esc(a.name[0])}</span>
+        <div class="lane-title"><b>${esc(a.name)} is the boss</b><small>${esc(model)}</small></div>
+        <span class="spacer"></span><span data-boss-usage>${usageHTML(run.boss.usage)}</span></header>
+      ${live ? `<div class="tr-live"><span class="spinner"></span><span>${run.phase === "planning" ? "Reading the mission and splitting it into jobs…" : "Looking at what the team delivered…"}</span><small class="muted" data-boss-activity>${esc(last || "")}</small></div>` : ""}
+      ${run.summary && !run.answer ? `<p class="tr-summary">${esc(run.summary)}</p>` : ""}
+      ${run.notes.length ? `<details class="tr-notes" ${run.phase === "approval" ? "open" : ""}><summary>Mission Control changed ${run.notes.length} thing${run.notes.length === 1 ? "" : "s"} in the plan</summary><ul>${run.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}
+      ${run.phase === "approval" && runActive() ? `
+        <div class="tr-approve"><textarea id="planChange" rows="2" aria-label="What should change in the plan" placeholder="Want something different? Write it here and press Change the plan."></textarea>
+          <div><button class="btn ghost" data-team-decide="change">Change the plan</button><button class="btn primary" data-team-decide="go">Start the team</button></div></div>` : ""}
+      ${run.error ? `<p class="tr-error">${esc(run.error)}</p>` : ""}
+      ${run.answer ? `<div class="md output tr-answer">${md(run.answer)}</div>` : ""}
+      ${run.branch && !runActive() ? `<div class="wt">${BRANCH_ICON}<span>${run.changes ? `${run.changes} changed file${run.changes === 1 ? "" : "s"} on` : "Nothing changed on"} <code>${esc(run.branch)}</code></span><span class="spacer"></span><button class="btn small ghost" data-team-git>Review in Git</button></div>` : ""}
+    </article>`;
+}
+
+function jobCardHTML(j) {
+  const w = workerInfo(j.worker);
+  const live = j.status === "Running";
+  const model = j.model ? w.models?.find((m) => m.id === j.model)?.label || j.model : "";
+  const title = (id) => S.run.jobs.find((x) => x.id === id)?.title || id;
+  const planned = S.run.phase === "approval" || S.run.phase === "planning";
+  const pics = j.files.filter((f) => IMG_FILE.test(f)), other = j.files.filter((f) => !IMG_FILE.test(f));
+  const last = j.activity[j.activity.length - 1];
+  return `
+    <article class="tr-job ${live ? "is-running" : ""}" data-job="${esc(j.id)}" style="--agent:${w.color}">
+      <header><span class="avatar sm">${esc(w.name[0])}</span>
+        <div class="lane-title"><b>${esc(j.title)}</b><small>${esc(w.name)}${model ? ` · ${esc(model)}` : ""}</small></div>
+        <span class="timer" data-job-timer="${esc(j.id)}">${jobTime(j)}</span>
+        ${planned ? "" : `<span class="status ${statusClass(j.status)}"><i></i>${esc(j.status === "Queued" ? "Waiting" : j.status)}</span>`}</header>
+      ${j.connectors.length || j.skills.length || j.web || j.depends_on.length ? `<div class="tr-tags">
+        ${j.connectors.map((c) => `<span class="chip mc" title="Connector">${esc(c)}</span>`).join("")}${j.web ? `<span class="chip plain">Web</span>` : ""}
+        ${j.skills.map((s) => `<span class="chip plain" title="Skill">${esc(s)}</span>`).join("")}
+        ${j.depends_on.length ? `<small class="muted">after ${esc(j.depends_on.map(title).join(", "))}</small>` : ""}</div>` : ""}
+      ${planned ? `<div class="tr-brief">${md(j.brief)}</div>` : `<details class="tr-more"><summary>What the boss asked for</summary><div class="tr-brief">${md(j.brief)}</div></details>`}
+      ${pics.length && S.run.folder ? `<div class="tr-pics">${pics.map((f) => `<button data-team-pic="${esc(f)}" title="${esc(f)}"><img src="${esc(fileUrl(f))}" alt="${esc(f.split("/").pop())}" loading="lazy"></button>`).join("")}</div>` : ""}
+      ${other.length ? `<ul class="tr-files">${other.slice(0, 8).map((f) => `<li><code>${esc(f)}</code></li>`).join("")}${other.length > 8 ? `<li class="muted">and ${other.length - 8} more</li>` : ""}</ul>` : ""}
+      ${j.output || live ? `<div class="tr-out md output" data-job-out>${j.output ? md(j.output) : `<span class="muted">Working…</span>`}</div>` : ""}
+      ${j.activity.length ? `<details class="activity" data-activity="job-${esc(j.id)}"><summary>${ICON.pulse}<span>${j.activity.length} events · ${esc(last)}</span></summary><pre>${esc(j.activity.join("\n"))}</pre></details>` : ""}
+    </article>`;
+}
+
+function renderTeam() {
+  const run = S.run, box = $("#teamRun");
+  if (run?.kind !== "team") {
+    box.innerHTML = `<div class="tr-empty"><p><b>Example:</b> “Make a crate shop for my Roblox game.” The boss could send the research to Gemini, the crate textures to Nano Banana and the 3D models to Astra, then put it all together itself.</p></div>`;
+    return;
+  }
+  const open = new Set($$("#teamRun .activity[open]").map((d) => d.dataset.activity));
+  const draft = $("#planChange")?.value || "";
+  const rounds = [...new Set(run.jobs.map((j) => j.round))].reverse();  // newest work on top
+  box.innerHTML = bossCardHTML(run) + rounds.map((r) => `
+    ${rounds.length > 1 ? `<div class="section-title">Round ${r}</div>` : ""}
+    <div class="tr-jobs">${run.jobs.filter((j) => j.round === r).map(jobCardHTML).join("")}</div>`).join("");
+  open.forEach((id) => { const d = $(`#teamRun .activity[data-activity="${CSS.escape(id)}"]`); if (d) d.open = true; });
+  if (draft && $("#planChange")) $("#planChange").value = draft;
+  $$("#teamRun [data-job-out]").forEach((el) => { if (el.closest(".is-running")) el.scrollTop = el.scrollHeight; });
+}
+
+function renderTeamRunbar() {
+  const run = S.run, jobs = run.jobs, ended = jobs.filter((j) => j.ended).length;
+  $("#runTitle").textContent = runActive() ? (run.phase === "working" ? `${PHASES.working} · ${ended} of ${jobs.length} jobs done` : PHASES[run.phase])
+    : { done: "Mission complete", partial: "Finished with issues", stopped: "Stopped" }[run.state] || run.state;
+  $("#runDot").className = "dot " + (run.phase === "approval" && runActive() ? "warn" : runActive() ? "live" : run.state === "done" ? "ok" : "warn");
+  $("#runProgress").style.width = `${!runActive() ? 100 : jobs.length ? (ended / jobs.length) * 100 : 0}%`;
+  if (!runActive()) $("#runMeta").textContent = run.report ? `Saved to Missions/${run.report}` : "";
+  const usages = [run.boss.usage, ...jobs.map((j) => j.usage)].filter(Boolean), costs = usages.filter((u) => u.cost != null);
+  $("#runUsage").innerHTML = usages.length ? `Σ <b>${fmtTok(usages.reduce((s, u) => s + u.total, 0))}</b> tokens${costs.length ? ` · <b>${fmtCost(costs.reduce((s, u) => s + u.cost, 0))}</b>` : ""}` : "";
+  $("#compareBtn").hidden = true;
+  $("#stopBtn").hidden = !runActive();
+  $("#viewReportBtn").hidden = $("#obsidianReportBtn").hidden = !run.report;
+  $("#teamFolderBtn").hidden = !(run.folder && !run.repo);
+}
+
+const jobTimers = new Map();
+function onTeamEvent(ev) {
+  if (!ev.job) { // the boss itself
+    const boss = S.run.boss;
+    if (ev.kind === "activity") { boss.activity.push(ev.text); const el = $("[data-boss-activity]"); if (el) el.textContent = ev.text; }
+    else if (ev.kind === "usage") { boss.usage = ev.usage; const el = $("[data-boss-usage]"); if (el) el.innerHTML = usageHTML(ev.usage); renderTeamRunbar(); }
+    return;
+  }
+  const job = S.run.jobs.find((j) => j.id === ev.job);
+  if (!job) return refreshSoon();
+  if (ev.kind === "status") { Object.assign(job, ev.data); renderTeam(); renderTeamRunbar(); renderAgentStatus(); return; }
+  if (ev.kind === "usage") { job.usage = ev.usage; renderTeamRunbar(); return; }
+  if (ev.kind === "delta") job.output += ev.text; else if (ev.kind === "activity") job.activity.push(ev.text);
+  if (jobTimers.has(job.id)) return;
+  jobTimers.set(job.id, setTimeout(() => {
+    jobTimers.delete(job.id);
+    const old = $(`#teamRun [data-job="${CSS.escape(job.id)}"]`);
+    if (!old) return;
+    const opened = [...old.querySelectorAll("details")].map((d) => d.open);
+    const out = old.querySelector("[data-job-out]");
+    const stick = !out || out.scrollHeight - out.scrollTop - out.clientHeight < 40, top = out?.scrollTop || 0;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = jobCardHTML(job).trim();
+    const fresh = tmp.firstElementChild;
+    old.replaceWith(fresh);
+    [...fresh.querySelectorAll("details")].forEach((d, i) => { d.open = !!opened[i]; });
+    const next = fresh.querySelector("[data-job-out]");
+    if (next) next.scrollTop = stick ? next.scrollHeight : top;
+  }, 150));
+}
+
+(function wireTeam() {
+  $("#missionMode").addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) applyMissionMode(b.dataset.mode); });
+  $("#bossSelect").addEventListener("change", (e) => {
+    const [agent, ...model] = e.target.value.split("|");
+    S.team.boss = { agent, model: model.join("|"), effort: "" };
+    saveTeam();
+  });
+  $("#teamPill").addEventListener("click", async () => { if (!S.teamInfo) await loadTeamInfo(); teamModal(); });
+  $("#modal").addEventListener("input", (e) => { if (e.target.closest("#teamModal")) onTeamInput(e); });
+  $("#modal").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tm-who]");
+    if (!b) return;
+    const c = teamConnectors().find((x) => x.name === b.dataset.tmWho);
+    const agents = c.agents.includes(b.dataset.agentId) ? c.agents.filter((x) => x !== b.dataset.agentId) : [...c.agents, b.dataset.agentId];
+    S.team.connectors[c.name] = { on: c.on, agents };
+    b.classList.toggle("on", agents.includes(b.dataset.agentId));
+    b.setAttribute("aria-pressed", agents.includes(b.dataset.agentId));
+    saveTeam();
+  });
+  $("#teamRun").addEventListener("click", async (e) => {
+    const decide = e.target.closest("[data-team-decide]");
+    if (decide) {
+      const text = $("#planChange").value.trim();
+      if (decide.dataset.teamDecide === "change" && !text) { toast("Write what should change first", "error"); $("#planChange").focus(); return; }
+      decide.disabled = true;
+      try { await api("/api/team/decide", { body: { run: S.run.id, action: decide.dataset.teamDecide, text } }); $("#planChange").value = ""; }
+      catch (err) { toast(err.message, "error"); decide.disabled = false; }
+      return;
+    }
+    const pic = e.target.closest("[data-team-pic]");
+    if (pic) return openModal(`<img class="lightbox" src="${esc(fileUrl(pic.dataset.teamPic))}" alt="" data-close>`);
+    if (e.target.closest("[data-team-git]")) { S.git.tab = "branches"; setView("git"); selectRepo(S.run.repo); }
+  });
+  $("#teamFolderBtn").addEventListener("click", () =>
+    api("/api/open", { body: { target: "mission-files", path: S.run.folder } }).catch((e) => toast(e.message, "error")));
+  setInterval(() => $$("#teamRun [data-job-timer]").forEach((el) => {
+    const j = S.run?.jobs?.find((x) => x.id === el.dataset.jobTimer);
+    if (j) el.textContent = jobTime(j);
+  }), 1000);
+  applyMissionMode(S.missionMode);
+  loadTeamInfo();
+})();
+
+async function loadTeamInfo() {
+  try { S.teamInfo = await api("/api/team"); renderBossSelect(); renderTeam(); } catch (e) { toast(e.message, "error"); }
+}

@@ -17,6 +17,8 @@ Read this at the start of a task. Add confirmed preferences, decisions, and proj
 - GitHub Copilot CLI (npm `@github/copilot`) is Mission Control's 5th agent (2026-12-12). It signs in with `copilot login`, a GitHub browser flow the user does themself. Like Antigravity, it may only edit files and run read-only commands in build missions.
 - Projects live as notes in `Projects/` (2026-12-12). A mission started from a project gets the project's brief (summary, state, next step, notes, last 3 outcomes, repo state, open tasks), and its report is tagged `project:` and logged in the note. `Projects/` stays out of the public GitHub repo, like `Missions/`.
 - The Profile screen (2026-12-12) only asks each CLI whether it's signed in (`codex login status`, `claude auth status`, `agy usage`, Copilot's config). It never reads tokens. Sign in opens the CLI's own login for the user to finish. Custom models live in `.mission-control/settings.json` and are added to the CLI's own list.
+- Boss missions (2026-12-23): one model leads, the others get jobs. The boss itself has no tools; Mission Control checks its plan and enforces who may use each connector. Connectors are off until the user turns them on, Roblox Studio defaults to Claude Code only, and the plan waits for the user's OK by default. See [[Tasks/003-boss-missions]].
+- Claude Code runs with `acceptEdits` in Build and Boss missions, which keeps its reads and edits inside the mission folder (2026-12-23). Allowing `Write` by name let it write anywhere.
 
 ## Project context
 

@@ -155,6 +155,10 @@ def list_missions(vault, limit=200):
         intro = body.split("# Mission report", 1)[-1].strip()
         summary = re.split(r"\n(?=#|Context note:|Photo references:|Project:)", intro, maxsplit=1)[0].strip()
         agents = re.findall(r"^##\s+(.+?)\s*\n(?:(?!#).*\n)*?\*\*Status:\*\*\s*([^\n·]+)", body, re.M)
+        if meta.get("boss"):  # a boss mission lists its workers in the Plan table
+            plan = section(body, "Plan")
+            agents = [(w.split("·")[0], s) for w, s in re.findall(r"^\|[^|]+\|\s*([^|]+?)\s*\|[^|]*\|\s*(\w[\w ]*?)\s*\|$", plan, re.M)
+                      if w != "Worker"]
         missions.append({
             "file": path.name, "modified": path.stat().st_mtime, "summary": re.sub(r"\s+", " ", summary)[:260],
             "agents": [{"name": n.strip(), "status": s.strip()} for n, s in agents],

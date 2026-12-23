@@ -280,7 +280,7 @@ function setView(name) {
 /* ---------------- sidebar agents ---------------- */
 function renderAgentStatus() {
   $("#agentStatus").innerHTML = S.agents.map((a) => {
-    const lane = S.run?.lanes?.[a.id];
+    const lane = S.run?.lanes?.[a.id] || (S.run?.kind === "team" && runActive() ? teamBusy(a.id) : null);
     const live = lane && isLive(lane.status);
     const dot = live ? "live" : a.found ? "ok" : "bad";
     const sub = live ? `${lane.status}…` : a.found ? a.version || "CLI ready" : `Install ${a.command}`;
@@ -355,6 +355,7 @@ function updateHandoffs(list) {
 
 /* ---------------- runs ---------------- */
 async function startRun() {
+  if (S.missionMode === "boss") return startTeamRun();
   const mission = $("#missionInput").value.trim();
   const agents = {};
   for (const a of S.agents) if (S.selected.has(a.id)) agents[a.id] = laneOptions(a.id);
@@ -503,6 +504,8 @@ function renderRunbar() {
   $("#runBadge").hidden = !runActive();
   $("#runBtn").disabled = runActive();
   if (!run) return;
+  $("#teamFolderBtn").hidden = true;
+  if (run.kind === "team") return renderTeamRunbar();
   const lanes = Object.values(run.lanes);
   const finished = lanes.filter((l) => l.ended).length;
   $("#runProgress").style.width = `${lanes.length ? (finished / lanes.length) * 100 : 0}%`;
@@ -530,6 +533,7 @@ function renderRun() {
   renderLanes();
   renderAgentStatus();
   renderSynthesis();
+  if (typeof renderTeam === "function") renderTeam();
 }
 
 /* ---------------- live events ---------------- */
@@ -543,6 +547,10 @@ function handleEvent(ev) {
   if (ev.type === "agents") {
     S.agents = ev.agents;
     renderAgentStatus(); renderToggles(); renderLanes();
+    if (typeof renderBossSelect === "function") renderBossSelect();
+  } else if (ev.type === "team") {
+    if (!S.run || S.run.id !== ev.run) return refreshSoon();
+    onTeamEvent(ev);
   } else if (ev.type === "run") {
     const was = runActive();
     S.run = ev.snapshot;
@@ -597,6 +605,7 @@ async function loadState() {
     S.vault = st.vault;
     updateHandoffs(st.handoffs);
     renderAgentStatus(); renderToggles(); renderRun();
+    if (typeof renderBossSelect === "function") renderBossSelect();
   } catch (e) { toast(e.message, "error"); }
 }
 

@@ -51,6 +51,9 @@ def _excerpt(text, limit=600):
 def mission_outcome(body):
     """The part of a mission report that says what to do next: the synthesis recommendation, else the
     first agent's answer."""
+    result = notes.section(body, "Result")  # a boss mission's final answer
+    if result:
+        return "Boss", _excerpt(re.sub(r"^\*By [^\n]*\*\s*", "", result))
     synthesis = notes.section(body, "Synthesis")
     if synthesis:
         rec = re.search(r"\*\*Recommendation\*\*:?\s*(.*?)(?=\n\s*(?:#{1,4}\s|\*\*Agreement)|\Z)", synthesis, re.S)

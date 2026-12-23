@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 from mission_photos import load_photo_bytes
 
-from . import connectors, core, gitops, images, projects, quota, settings, vault as notes
+from . import connectors, core, gitops, images, projects, quota, settings, skills, team, vault as notes
 
 WEB = Path(__file__).resolve().parent / "web"
 
@@ -307,7 +307,15 @@ class Handler(BaseHTTPRequestHandler):
         servers = connectors.resolve(app.vault, data.get("connectors") or [])
         memory = notes.read_memory(app.vault)
         handoff = notes.read_text(notes.inside(app.vault, Path("Tasks") / handoff_name)) if handoff_name else None
-        project = None
+        project, handoff, on_finish = self.project_context(data, handoff, on_finish)
+        app.run = core.Run(app.broker, app.vault, mission, handoff_name, lanes, photos, memory, handoff, servers,
+                           on_finish=on_finish, project=project, **options)
+        app.run.start()
+        return app.run
+
+    def project_context(self, data, handoff=None, on_finish=None):
+        """(project, context text, on_finish) for a mission, with the chosen project's brief and log added."""
+        app, project = self.app, None
         if data.get("project"):
             # The project's brief (state, next step, recent outcomes, open tasks) goes to every agent, and the
             # finished mission is logged back to the project note so the next one starts from here.
@@ -319,19 +327,56 @@ class Handler(BaseHTTPRequestHandler):
             def on_finish(run, task_finish=task_finish):
                 if task_finish:
                     task_finish(run)
-                states = ", ".join(f"{core.AGENTS[a]['name']} {l['status']}" for a, l in run.lanes.items())
-                line = f"{time.strftime('%Y-%m-%d %H:%M')} · {run.mission.splitlines()[0][:90]} · {states}"
+                line = f"{time.strftime('%Y-%m-%d %H:%M')} · {run.mission.splitlines()[0][:90]} · {run.outcome_line()}"
                 if run.report:
                     line += f" · [[Missions/{Path(run.report).stem}]]"
                 projects.log_run(app.vault, project["file"], line, run.report)
                 app.broker.publish({"type": "projects"})
-        app.run = core.Run(app.broker, app.vault, mission, handoff_name, lanes, photos, memory, handoff, servers,
-                           on_finish=on_finish, project=project, **options)
-        app.run.start()
-        return app.run
+        return project, handoff, on_finish
 
     def api_run(self, query):
         self.send_json(self.start_run(self.body_json()).snapshot())
+
+    # ---------- boss missions ----------
+    def api_team(self, query):
+        """What the user can put on a team: workers with their usual role, skills, and who may use each connector."""
+        found = connectors.inventory(self.app.vault)["connectors"]
+        self.send_json({"roles": team.ROLES, "images": team.IMAGE_WORKER, "skills": skills.public(self.app.vault),
+                        "webAgents": sorted(team.WEB_AGENTS),
+                        "connectorAgents": {c["name"]: team.default_agents(c["name"]) for c in found}})
+
+    def api_team_run(self, query):
+        app, data = self.app, self.body_json()
+        if app.mission_busy:
+            raise ValueError("A mission is already running. Stop it first.")
+        mission = (data.get("mission") or "").strip()
+        if not mission:
+            raise ValueError("Write a mission first.")
+        config = team.clean_config(data)
+        picked = {str(c.get("id")): c for c in data.get("connectors") or [] if isinstance(c, dict)}
+        servers = []
+        for connector_id, choice in picked.items():
+            for server in connectors.resolve(app.vault, [connector_id]):
+                if not any(s["name"] == server["name"] for s in servers):
+                    allowed = [a for a in choice.get("agents") or [] if a in core.AGENTS]
+                    servers.append({**server, "agents": allowed})
+        off = {str(name).lower() for name in data.get("skillsOff") or []}
+        chosen_skills = [s for s in skills.inventory(app.vault) if s["name"].lower() not in off]
+        photos = [app.photos[pid] for pid in data.get("photos", []) if pid in app.photos]
+        repo = str(gitops.checked(app.vault, data["repo"])) if data.get("repo") else None
+        project, context, on_finish = self.project_context(data)
+        app.run = team.TeamRun(app.broker, app.vault, mission, config, servers, chosen_skills, photos,
+                               notes.read_memory(app.vault), context or "", app.agents or app.refresh_agents(),
+                               repo=repo, project=project, on_finish=on_finish)
+        app.run.start()
+        self.send_json(app.run.snapshot())
+
+    def api_team_decide(self, query):
+        run, data = self.app.run, self.body_json()
+        if not isinstance(run, team.TeamRun) or run.id != data.get("run"):
+            raise ValueError("That mission isn't running any more.")
+        run.decide(data.get("action"), str(data.get("text") or ""))
+        self.send_json({"ok": True})
 
     def api_task_run(self, name, query):
         """Board 'Run': send the task to its owner agent; move the card to review when the reply comes back."""
@@ -633,6 +678,12 @@ class Handler(BaseHTTPRequestHandler):
         vault = self.app.vault
         if data.get("target") == "folder":
             os.startfile(vault)
+        elif data.get("target") == "mission-files":
+            root = (vault / "Missions" / "Files").resolve()
+            folder = (vault / str(data.get("path") or "")).resolve()
+            if not folder.is_relative_to(root) or not folder.is_dir():
+                raise ValueError("That mission's folder is gone.")
+            os.startfile(folder)
         elif data.get("target") == "vault":
             webbrowser.open("obsidian://open?" + urlencode({"path": str(vault / "Start Here.md")}, quote_via=quote))
         else:
@@ -649,6 +700,9 @@ ROUTES = [
     (r"/api/photos", "POST", "api_photo_add"),
     (r"/api/photos/([\w]+)", "DELETE", "api_photo_delete"),
     (r"/api/run", "POST", "api_run"),
+    (r"/api/team", "GET", "api_team"),
+    (r"/api/team/run", "POST", "api_team_run"),
+    (r"/api/team/decide", "POST", "api_team_decide"),
     (r"/api/prepare", "POST", "api_prepare"),
     (r"/api/stop", "POST", "api_stop"),
     (r"/api/tasks", "GET", "api_tasks"),

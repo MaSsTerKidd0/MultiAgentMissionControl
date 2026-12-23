@@ -8,6 +8,8 @@ Obsidian vault.
 
 - **Projects** — one note per project (summary, current state, next step, mission log). **Continue** starts the next
   mission from where the last one left off, with the project's brief, repository and agents.
+- **Boss missions** — pick one model as the boss. It plans the mission, hands jobs to the other agents and Nano Banana
+  (with the connectors, web access and skills you allow), checks their work, and reports back.
 - **Missions** — each agent works the same goal from its own angle; an optional synthesizer merges the answers.
 - **Build missions** — each agent edits its own Git worktree (`mc/<run>-<agent>` branch). You compare the diffs,
   then merge, open a pull request, or discard. Agents never commit, push or merge.

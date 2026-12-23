@@ -55,3 +55,7 @@ runtime state (`.mission-control/`) are git-ignored. Never commit keys.
 
 `Start Here.md` explains the workspace. `Memory.md` holds shared decisions, `Projects/` one note per project, `Tasks/` one note per assignment
 (from `Templates/Task.md`), and `Skills/` reusable procedures.
+
+## License
+
+[MIT](LICENSE). The agents and other apps it works with have their own terms.

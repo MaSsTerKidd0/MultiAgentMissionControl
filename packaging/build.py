@@ -43,7 +43,7 @@ def tracked():
 def stage(files):
     source, starter = WORK / "source", WORK / "starter"
     for name in files:
-        if name.startswith("mission_control/") or name in ("mission_photos.py", "Mission Control.pyw", ".env.example", "GUIDE.md"):
+        if name.startswith("mission_control/") or name in ("mission_photos.py", "Mission Control.pyw", ".env.example", "GUIDE.md", "LICENSE"):
             target = source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
@@ -64,7 +64,7 @@ def build_app(source, starter, number):
                     f"{text('ProductVersion', number)}, {text('OriginalFilename', APP + '.exe')}])]), "
                     "VarFileInfo([VarStruct('Translation', [1033, 1200])])])", encoding="utf-8")
     data = [(source / "mission_control" / "web", "mission_control/web"), (starter, "starter"), (source / ".env.example", "."),
-            (source / "GUIDE.md", ".")]
+            (source / "GUIDE.md", "."), (source / "LICENSE", ".")]
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir", "--log-level", "WARN",
                "--name", APP, "--icon", str(source / "mission_control/web/icon.ico"), "--version-file", str(info),
                "--paths", str(source), "--distpath", str(DIST), "--workpath", str(WORK / "pyinstaller"), "--specpath", str(WORK)]
@@ -123,7 +123,7 @@ def main():
                     str(ROOT / "packaging" / "installer.iss")], check=True)
     setup = DIST / f"MissionControl-Setup-{number}.exe"
     digest = hashlib.sha256(setup.read_bytes()).hexdigest()
-    (DIST / "SHA256SUMS.txt").write_text(f"{digest}  {setup.name}\n", encoding="ascii")
+    (DIST / "SHA256SUMS.txt").write_text(f"{digest}  {setup.name}\n", encoding="ascii", newline="\n")
     print(f"{setup.name}: {setup.stat().st_size / 1e6:.1f} MB\nSHA-256 {digest}")
 
 

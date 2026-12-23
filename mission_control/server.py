@@ -74,6 +74,7 @@ class App:
         self.agents = []
         self.last_seen = 0.0
         threading.Thread(target=self.refresh_agents, daemon=True).start()
+        skills.rescan(self.vault, lambda: self.broker.publish({"type": "skills"}))
 
     def refresh_agents(self, refresh=False):
         self.agents = core.agent_inventory(refresh)
@@ -337,12 +338,30 @@ class Handler(BaseHTTPRequestHandler):
     def api_run(self, query):
         self.send_json(self.start_run(self.body_json()).snapshot())
 
+    # ---------- skills ----------
+    def api_skills(self, query):
+        self.send_json(skills.public(self.app.vault))
+
+    def api_skill_text(self, query):
+        skill = skills.find(self.app.vault, (query.get("id") or [""])[0])
+        text = Path(skill["path"]).read_text(encoding="utf-8-sig", errors="replace")
+        self.send_json({"id": skill["id"], "path": skill["path"], "text": text[:200_000]})
+
+    def api_skills_switch(self, query):
+        data = self.body_json()
+        settings.switch_skills(data.get("ids") or [], data.get("on"))
+        self.send_json(skills.public(self.app.vault))
+
+    def api_skills_scan(self, query):
+        skills.rescan(self.app.vault, lambda: self.app.broker.publish({"type": "skills"}))
+        self.send_json({"ok": True})
+
     # ---------- boss missions ----------
     def api_team(self, query):
         """What the user can put on a team: workers with their usual role, skills, and who may use each connector."""
         found = connectors.inventory(self.app.vault)["connectors"]
-        self.send_json({"roles": team.ROLES, "images": team.IMAGE_WORKER, "skills": skills.public(self.app.vault),
-                        "webAgents": sorted(team.WEB_AGENTS),
+        self.send_json({"roles": team.ROLES, "images": team.IMAGE_WORKER,
+                        "webAgents": sorted(team.WEB_AGENTS), "skillsOn": len(skills.enabled(self.app.vault)),
                         "connectorAgents": {c["name"]: team.default_agents(c["name"]) for c in found}})
 
     def api_team_run(self, query):
@@ -360,12 +379,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not any(s["name"] == server["name"] for s in servers):
                     allowed = [a for a in choice.get("agents") or [] if a in core.AGENTS]
                     servers.append({**server, "agents": allowed})
-        off = {str(name).lower() for name in data.get("skillsOff") or []}
-        chosen_skills = [s for s in skills.inventory(app.vault) if s["name"].lower() not in off]
         photos = [app.photos[pid] for pid in data.get("photos", []) if pid in app.photos]
         repo = str(gitops.checked(app.vault, data["repo"])) if data.get("repo") else None
         project, context, on_finish = self.project_context(data)
-        app.run = team.TeamRun(app.broker, app.vault, mission, config, servers, chosen_skills, photos,
+        app.run = team.TeamRun(app.broker, app.vault, mission, config, servers, skills.enabled(app.vault), photos,
                                notes.read_memory(app.vault), context or "", app.agents or app.refresh_agents(),
                                repo=repo, project=project, on_finish=on_finish)
         app.run.start()
@@ -468,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
     def api_connections(self, query):
         app = self.app
         self.send_json(settings.connections(app.vault, app.agents or app.refresh_agents(),
-                                            refresh=query.get("refresh") == "1"))
+                                            refresh=(query.get("refresh") or [""])[0] == "1"))
 
     def api_sign_in(self, query):
         settings.open_sign_in(self.body_json().get("agent", ""), self.app.agents or self.app.refresh_agents())
@@ -678,6 +695,8 @@ class Handler(BaseHTTPRequestHandler):
         vault = self.app.vault
         if data.get("target") == "folder":
             os.startfile(vault)
+        elif data.get("target") == "skill":
+            os.startfile(Path(skills.find(vault, data.get("id"))["path"]).parent)
         elif data.get("target") == "mission-files":
             root = (vault / "Missions" / "Files").resolve()
             folder = (vault / str(data.get("path") or "")).resolve()
@@ -700,6 +719,10 @@ ROUTES = [
     (r"/api/photos", "POST", "api_photo_add"),
     (r"/api/photos/([\w]+)", "DELETE", "api_photo_delete"),
     (r"/api/run", "POST", "api_run"),
+    (r"/api/skills", "GET", "api_skills"),
+    (r"/api/skills/text", "GET", "api_skill_text"),
+    (r"/api/skills/switch", "POST", "api_skills_switch"),
+    (r"/api/skills/scan", "POST", "api_skills_scan"),
     (r"/api/team", "GET", "api_team"),
     (r"/api/team/run", "POST", "api_team_run"),
     (r"/api/team/decide", "POST", "api_team_decide"),

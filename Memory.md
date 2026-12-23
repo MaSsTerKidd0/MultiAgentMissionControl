@@ -19,6 +19,7 @@ Read this at the start of a task. Add confirmed preferences, decisions, and proj
 - The Profile screen (2026-12-12) only asks each CLI whether it's signed in (`codex login status`, `claude auth status`, `agy usage`, Copilot's config). It never reads tokens. Sign in opens the CLI's own login for the user to finish. Custom models live in `.mission-control/settings.json` and are added to the CLI's own list.
 - Boss missions (2026-12-23): one model leads, the others get jobs. The boss itself has no tools; Mission Control checks its plan and enforces who may use each connector. Connectors are off until the user turns them on, Roblox Studio defaults to Claude Code only, and the plan waits for the user's OK by default. See [[Tasks/003-boss-missions]].
 - Claude Code runs with `acceptEdits` in Build and Boss missions, which keeps its reads and edits inside the mission folder (2026-12-23). Allowing `Write` by name let it write anywhere.
+- Skills rule (2026-12-23, the user's decision): every job, each worker looks at a short list of fitting skills and picks its own, to save tokens and time. Never paste whole skills or the full list into a prompt. See [[Tasks/004-skills-tab-and-helpers]].
 
 ## Project context
 

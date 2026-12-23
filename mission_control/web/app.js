@@ -273,6 +273,7 @@ function setView(name) {
   if (name === "git") loadRepos();
   if (name === "images") loadImages();
   if (name === "usage") loadUsage();
+  if (name === "skills" && typeof loadSkills === "function") loadSkills();
   if (name === "projects" && typeof loadProjects === "function") loadProjects();
   if (name === "profile" && typeof loadProfile === "function") loadProfile();
 }
@@ -563,6 +564,8 @@ function handleEvent(ev) {
     }
   } else if (ev.type === "image") {
     onImageEvent(ev.job);
+  } else if (ev.type === "skills") {
+    if ($("#view-skills").classList.contains("active")) loadSkills();
   } else if (ev.type === "tasks") {
     loadTasks();
   } else if (ev.type === "projects") {

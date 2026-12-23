@@ -19,6 +19,8 @@ Obsidian vault.
 - **Images** — Nano Banana image generation through Antigravity.
 - **Profile** — settings, each agent's sign-in status (with a Sign in button that opens the CLI's own login), Git and
   connector status, and custom models per agent.
+- **Skills** — every SKILL.md on the PC in one searchable list, whichever agent or project it was made for. For each job the
+  worker sees a short list of fitting skills and opens only what it needs.
 - **Usage** — tokens and cost per mission, plus each plan's 5-hour and weekly limits.
 
 ## Requirements

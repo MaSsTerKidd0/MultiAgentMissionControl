@@ -29,7 +29,8 @@ WEB_AGENTS = {"codex", "claude", "antigravity"}
 # Editing one live Roblox place from several agents collides, so only Claude Code gets it unless the user says otherwise.
 SINGLE_AGENT_CONNECTORS = {"roblox": "claude"}
 
-MAX_JOBS_PER_ROUND, MAX_JOBS, PARALLEL = 8, 20, 4
+MAX_JOBS_PER_ROUND, MAX_JOBS, PARALLEL = 8, 30, 4
+MAX_HELPERS = 4                  # how many parts one worker may hand out
 BOSS_SECONDS = 600
 APPROVAL_SECONDS = 2 * 3600
 OK = ("Done", "Partial")
@@ -56,7 +57,9 @@ briefs that stand on their own.
 - {folders}
 - Jobs without dependencies run at the same time. Add `depends_on` when a job needs another job's result or files.
 - At most {max_jobs} jobs now. You can add more after you see the results ({rounds} rounds in total).
-- Give a job only the connectors and skills it needs, and only connectors that worker may use.
+- Give a job only the connectors it needs, and only connectors that worker may use.
+- Every worker looks at a short list of fitting skills itself and picks what helps. Fill in `skills` only when a skill \
+listed below really matters for that job.{splitting}
 - For worker "images", the brief is the image prompt itself (subject, style, tiling, background, colors). It may also \
 have "count" (1-4) and "aspect" (square, landscape, portrait, photo or tall). It makes picture files only.
 - Follow the project's rules. Never plan to publish, buy, delete user data, or change permissions or accounts; if the \
@@ -165,7 +168,25 @@ Say plainly if something failed.
 # The whole mission, for context
 
 {mission}
-{inputs}{skills}{context}"""
+{inputs}{skills}{split}{context}"""
+
+SPLIT_PROMPT = """
+# You may split this job
+
+You decide. If the job has separate parts that can be done at the same time, or a part another worker is clearly better \
+at, you may hand up to {limit} parts to helpers. Splitting costs time and tokens, so do a small or tightly connected job \
+yourself. To split, decide before doing any work and reply with only this JSON block. The helpers then do their parts, and \
+you get their results and finish the job.
+
+```json
+{{"split": [{{"id": "short-id", "title": "3-6 words", "worker": "worker id", "brief": "complete instructions that stand on \
+their own, with file names", "connectors": [], "web": false, "depends_on": ["id of another part or of a result above"]}}]}}
+```
+
+Helpers:
+{team}
+Connectors a helper may get: {connectors}.
+"""
 
 
 # ---------------- configuration from the user ----------------
@@ -208,20 +229,21 @@ def clean_config(data):
     if not 1 <= minutes <= 120:
         raise ValueError("Set a time limit between 1 and 120 minutes.")
     return {"boss": boss, "members": members, "web": bool(data.get("web")), "approve": bool(data.get("approve")),
-            "budget": budget, "minutes": minutes, "rounds": max(1, min(rounds, 5))}
+            "budget": budget, "minutes": minutes, "rounds": max(1, min(rounds, 5)),
+            "helpers": max(0, min(int(data.get("helpers") if data.get("helpers") is not None else 1), 2))}
 
 
 # ---------------- reading the boss's replies ----------------
 
-def parse_reply(text):
-    """(decision dict, text after it). The first JSON object that is a plan or a verdict."""
+def parse_reply(text, keys=("jobs", "done")):
+    """(decision dict, text after it). The first JSON object with one of the keys: by default a plan or a verdict."""
     decoder = json.JSONDecoder(strict=False)  # models put raw line breaks inside strings
     for match in re.finditer(r"\{", text):
         try:
             value, end = decoder.raw_decode(text, match.start())
         except ValueError:
             continue
-        if isinstance(value, dict) and ("jobs" in value or "done" in value):
+        if isinstance(value, dict) and any(key in value for key in keys):
             return value, re.sub(r"^\s*```\s*", "", text[end:]).strip()
     raise ValueError("no JSON plan in the reply")
 
@@ -234,26 +256,43 @@ def _worker_id(value, members, boss):
     return worker if worker in members else None
 
 
-def clean_jobs(raw, config, servers, skill_names, existing, round_no, model_ids):
-    """Turn the boss's job list into jobs Mission Control will run. Returns (jobs, notes about what was corrected)."""
+def parse_split(text):
+    """The parts a worker wants to hand out, or None when it did the job itself."""
+    if '"split"' not in text:
+        return None
+    try:
+        parts = parse_reply(text, ("split",))[0]["split"]
+    except ValueError:
+        return None
+    return parts if isinstance(parts, list) and any(isinstance(p, dict) and p.get("brief") for p in parts) else None
+
+
+def clean_jobs(raw, config, servers, skill_names, existing, round_no, model_ids, taken=(), limit=MAX_JOBS_PER_ROUND,
+               parent=None):
+    """Turn a job list from the boss, or from a worker that splits its job (parent), into jobs Mission Control will run.
+
+    existing: jobs that may be used in depends_on. taken: every id already in use. Returns (jobs, notes about what was
+    corrected).
+    """
     jobs, notes, renamed = [], [], {}
-    boss, members = config["boss"]["agent"], config["members"]
+    boss, members = parent["worker"] if parent else config["boss"]["agent"], config["members"]
+    taken = set(taken) | set(existing)
     labels = {s["label"].lower(): s for s in servers}
     by_skill = {name.lower(): name for name in skill_names}
-    room = min(MAX_JOBS_PER_ROUND, MAX_JOBS - len(existing))
+    room = min(limit, MAX_JOBS - len(taken))
     raw = [j for j in raw or [] if isinstance(j, dict) and str(j.get("brief") or "").strip()]
     if len(raw) > room:
         notes.append(f"Kept the first {max(room, 0)} of {len(raw)} jobs.")
     for index, item in enumerate(raw[:max(room, 0)], start=1):
         wanted = str(item.get("id") or f"job-{index}")
         job_id = re.sub(r"[^a-z0-9-]+", "-", wanted.lower()).strip("-")[:30] or f"job-{index}"
-        while job_id in existing or any(j["id"] == job_id for j in jobs):
+        while job_id in taken or any(j["id"] == job_id for j in jobs):
             job_id = f"{job_id}-r{round_no}" if not job_id.endswith(f"-r{round_no}") else f"{job_id}-{index}"
         renamed[wanted] = job_id
         title = re.sub(r"\s+", " ", str(item.get("title") or wanted)).strip()[:80]
         worker = _worker_id(item.get("worker"), members, boss)
         if not worker:
-            notes.append(f"“{title}”: {item.get('worker') or 'no worker'} isn't on the team, so the boss does it.")
+            notes.append(f"“{title}”: {item.get('worker') or 'no worker'} isn't on the team, so {worker_name(boss)} does it.")
             worker = boss
         model = str(item.get("model") or "").strip()
         pinned = members[worker]["model"]
@@ -263,7 +302,9 @@ def clean_jobs(raw, config, servers, skill_names, existing, round_no, model_ids)
             notes.append(f"“{title}”: unknown model {model[:40]}, using the default.")
             model = ""
         job = {"id": job_id, "title": title, "worker": worker, "model": model, "brief": str(item["brief"]).strip(),
-               "connectors": [], "skills": [], "web": False, "depends_on": item.get("depends_on") or [],
+               "connectors": [], "suggested": [], "offered": [], "skills": [], "web": False,
+               "depends_on": item.get("depends_on") or [], "parent": parent["id"] if parent else None,
+               "level": parent["level"] + 1 if parent else 0, "split": False,
                "round": round_no, "status": "Queued", "started": None, "ended": None, "output": "", "activity": [],
                "usage": None, "files": []}
         if worker == IMAGES:
@@ -281,7 +322,7 @@ def clean_jobs(raw, config, servers, skill_names, existing, round_no, model_ids)
                     notes.append(f"“{title}”: {worker_name(worker)} may not use {server['label']}.")
                 elif server["label"] not in job["connectors"]:
                     job["connectors"].append(server["label"])
-            job["skills"] = list(dict.fromkeys(by_skill[str(s).lower()] for s in item.get("skills") or []
+            job["suggested"] = list(dict.fromkeys(by_skill[str(s).lower()] for s in item.get("skills") or []
                                                if str(s).lower() in by_skill))[:3]
             job["web"] = bool(item.get("web")) and config["web"] and worker in WEB_AGENTS
         jobs.append(job)
@@ -396,8 +437,8 @@ class TeamRun:
         with self.lock:
             job["status"] = status
             if status == "Running":
-                job["started"] = time.time()
-            elif status != "Queued":
+                job["started"] = job["started"] or time.time()  # a split job runs twice
+            elif status not in ("Queued", "Waiting"):
                 job["ended"] = time.time()
             if output is not None:
                 job["output"] = output
@@ -458,14 +499,14 @@ class TeamRun:
                 problem = "\n\nYour last reply had no valid JSON object. Reply again in exactly the format asked for."
         raise RuntimeError(f"{worker_name(agent)} did not return a plan Mission Control can read. Try another model as the boss.")
 
-    def describe_team(self):
+    def describe_team(self, reader=None):
         lines = []
         for worker, m in self.config["members"].items():
             models = f"fixed model {m['model']}" if m["model"] else ("models: " + (", ".join(self.model_ids.get(worker, [])[:14])
                                                                                   or "default only")) if worker != IMAGES else "Nano Banana"
             tools = "makes picture files only" if worker == IMAGES else ", ".join(
                 x for x in ("writes files", "web" if self.config["web"] and worker in WEB_AGENTS else "") if x)
-            you = " (you)" if worker == self.boss["agent"] else ""
+            you = " (you)" if worker == (reader or self.boss["agent"]) else ""
             lines.append(f'- "{worker}"{you}: {worker_name(worker)}. {m["role"]} Can: {tools}. {models}')
         return "\n".join(lines)
 
@@ -477,10 +518,12 @@ class TeamRun:
         return "\n".join(rows) or "None."
 
     def describe_skills(self):
-        return "\n".join(f"- {s['name']}: {clip(s['about'], 220)}" for s in self.skills.values()) or "None."
+        fitting = skills.shortlist(list(self.skills.values()), self.mission, limit=skills.BOSS_MENU)
+        return "\n".join(f"- {skills.line(s, 110)}" for s in fitting) or "None that fit this mission."
 
-    def describe_context(self):
-        text = f"\n# Shared memory\n\n{clip(self.memory, 12_000)}\n" if self.memory else ""
+    def describe_context(self, helper=False):
+        """A helper gets the project's rules but not the shared memory: its brief has to be enough."""
+        text = f"\n# Shared memory\n\n{clip(self.memory, 12_000)}\n" if self.memory and not helper else ""
         return text + (f"\n# Project notes and rules\n\n{clip(self.context, 20_000)}\n" if self.context else "")
 
     def common(self):
@@ -502,7 +545,9 @@ class TeamRun:
 
     def plan(self):
         prompt = PLAN_PROMPT.format(boss=self.boss["agent"], max_jobs=MAX_JOBS_PER_ROUND, rounds=self.config["rounds"],
-                                    format=JOB_FORMAT, **self.common())
+                                    format=JOB_FORMAT, splitting=(
+                                        "\n- A worker may split its own job between helpers, so give out whole pieces of work, "
+                                        "not crumbs." if self.config["helpers"] else ""), **self.common())
         extra = ""
         while True:
             decision, rest = self.ask_boss(prompt + extra, self.photos)
@@ -551,21 +596,23 @@ class TeamRun:
 
     def list_files(self):
         return {p.relative_to(self.folder).as_posix(): p.stat().st_mtime for p in self.folder.rglob("*")
-                if p.is_file() and not {".git", "_skills", "node_modules", "__pycache__"} & set(p.relative_to(self.folder).parts)}
+                if p.is_file() and not {".git", skills.COPIES, "node_modules", "__pycache__"} & set(p.relative_to(self.folder).parts)}
 
     def worker_prompt(self, job, folder):
-        inputs = ""
-        for dep in job["depends_on"]:
+        inputs, helpers = "", [j["id"] for j in self.jobs if j["parent"] == job["id"]]
+        for dep in [*job["depends_on"], *helpers]:
             other = next(j for j in self.jobs if j["id"] == dep)
             files = "\n".join(f"- {self.folder / f}" for f in other["files"][:30])
-            inputs += (f"\n## {other['title']} ({worker_name(other['worker'])}, {other['status']})\n\n{clip(other['output'], 9000)}\n"
+            inputs += (f"\n## {dep}: {other['title']} ({'your helper ' if dep in helpers else ''}{worker_name(other['worker'])}, "
+                       f"{other['status']})\n\n{clip(other['output'], 6000)}\n"
                        + (f"\nFiles:\n{files}\n" if files else ""))
-        skill_text = ""
-        for name in job["skills"]:
-            try:  # extra skill files would end up in the user's branch, so only copy them for plain folders
-                skill_text += "\n" + skills.text_for(self.skills[name], None if self.repo else self.folder / "_skills") + "\n"
-            except OSError as exc:
-                self.emit(job, "activity", f"Could not load skill {name}: {exc}")
+        if helpers:
+            inputs += ("\nYou split this job and your helpers are finished. Check their work, do what is missing, and finish the "
+                       "job. Their files can stay in their folders: name them in your report.\n")
+        offered, split = self.offer_skills(job), ""
+        if self.may_split(job):
+            split = SPLIT_PROMPT.format(limit=MAX_HELPERS, team=self.describe_team(job["worker"]),
+                                        connectors=", ".join(job["connectors"]) or "none")
         can = {"codex": "You can edit files and run commands inside your sandbox (no network from commands)",
                "claude": "You can read and edit files, but not run commands",
                "antigravity": "You can edit files. Commands other than listing and reading are refused and end your turn, so don't run them",
@@ -582,9 +629,42 @@ class TeamRun:
                      f"jobs' folders next to it, in {self.folder}")
         return WORKER_PROMPT.format(
             name=worker_name(job["worker"]), boss=worker_name(self.boss["agent"]), place=place, tools=can + ".",
-            title=job["title"], brief=job["brief"], mission=self.mission,
+            title=job["title"], brief=job["brief"], mission=clip(self.mission, 1500) if job["level"] else self.mission,
             inputs=f"\n# Results you build on\n{inputs}" if inputs else "",
-            skills=f"\n# Skills to follow\n{skill_text}" if skill_text else "", context=self.describe_context())
+            skills=skills.menu(offered, {s.lower() for s in job["suggested"]}), split=split,
+            context=self.describe_context(helper=job["level"] > 0))
+
+    def offer_skills(self, job):
+        """The short list this worker chooses from, copied to where it can read it. Costs no model call."""
+        suggested = [self.skills[name] for name in job["suggested"]]
+        fitting = skills.shortlist(list(self.skills.values()), f"{job['title']} {job['brief']}", self.mission)
+        offered = suggested + [s for s in fitting if s not in suggested][:skills.MENU - len(suggested)]
+        try:
+            skills.offer(offered, self.folder)
+        except OSError as exc:
+            self.emit(job, "activity", f"Could not prepare the skills: {exc}")
+            return []
+        with self.lock:
+            job["offered"] = [s["name"] for s in offered]
+        self.set_job(job, "Running")  # tells the screen, which marks the ones the worker opens
+        return offered
+
+    def may_split(self, job):
+        with self.lock:
+            return not job["split"] and job["level"] < self.config["helpers"] and len(self.jobs) < MAX_JOBS
+
+    def split_job(self, job, parts):
+        """Add a worker's helpers behind its job. Returns False when none are left after checking."""
+        with self.lock:
+            ready = {j["id"]: j for j in self.jobs if j["id"] in job["depends_on"]}
+            servers = [s for s in self.servers if s["label"] in job["connectors"]]  # never more than the job itself has
+            helpers, notes = clean_jobs(parts, self.config, servers, self.skills, ready, job["round"], self.model_ids,
+                                        taken={j["id"] for j in self.jobs}, limit=MAX_HELPERS, parent=job)
+            job["split"] = True
+            self.notes = (self.notes + notes)[-20:]
+            index = self.jobs.index(job) + 1
+            self.jobs[index:index] = helpers
+        return bool(helpers)
 
     def run_images(self, job, folder):
         from . import images
@@ -627,13 +707,22 @@ class TeamRun:
                         self.stop, self.photos, servers, lambda kind, value: self.emit(job, kind, value),
                         workspace={"path": str(self.folder), "branch": (self.workspace or {}).get("branch") or "the shared folder"},
                         budget=left, timeout=self.config["minutes"] * 60, payload=self.worker_prompt(job, folder), web=job["web"])
+                    with self.lock:
+                        offered = [self.skills[name] for name in job["offered"]]
+                        job["skills"] = list(dict.fromkeys(job["skills"] + skills.used(job["activity"], offered)))
+                    parts = parse_split(reply) if status == "Done" and self.may_split(job) else None
+                    if parts:
+                        accepted = self.split_job(job, parts)
+                        self.emit(job, "activity", "Split the job between helpers" if accepted else "Could not split; doing it alone")
+                        self.set_job(job, "Waiting" if accepted else "Queued", "")
+                        return self.refresh()
         except Exception as exc:  # keep the other jobs alive
             status, reply = "Failed", f"{type(exc).__name__}: {exc}"
         try:
             others = tuple(f"{j['id']}/" for j in self.jobs if j is not job)
             files = [f for f, m in self.list_files().items() if before.get(f) != m and not f.startswith(others)]
             with self.lock:
-                job["files"] = sorted(files)[:60]
+                job["files"] = sorted({*job["files"], *files})[:60]
         except (OSError, UnboundLocalError):
             files = []
         if status in ("Failed", "Timed out") and files:
@@ -646,10 +735,14 @@ class TeamRun:
         while True:
             with self.lock:
                 by_id = {j["id"]: j for j in self.jobs}
+                for job in self.jobs:  # a worker continues when its helpers are finished
+                    if job["status"] == "Waiting" and all(j["ended"] for j in self.jobs if j["parent"] == job["id"]):
+                        job["status"] = "Queued"
                 queued = [j for j in self.jobs if j["status"] == "Queued"]
+                waiting = any(j["status"] == "Waiting" for j in self.jobs)
             live = {i for i, thread in threads.items() if thread.is_alive()}
             busy = {name: i for name, i in busy.items() if i in live}
-            if not live and (not queued or self.stop.is_set()):
+            if not live and (not (queued or waiting) or self.stop.is_set()):
                 break
             for job in queued if not self.stop.is_set() else ():
                 deps = [by_id[d] for d in job["depends_on"]]
@@ -663,8 +756,8 @@ class TeamRun:
                     live.add(job["id"])
             time.sleep(0.2)
         for job in self.jobs:
-            if job["status"] == "Queued":
-                self.set_job(job, "Stopped", "The mission was stopped before this job started.")
+            if job["status"] in ("Queued", "Waiting"):
+                self.set_job(job, "Stopped", "The mission was stopped before this job was finished.")
 
     def review(self):
         """Returns True when the boss is satisfied (or out of rounds) and wrote the answer."""
@@ -694,8 +787,8 @@ class TeamRun:
             return f"Connector log: {clip('; '.join(lines), 1500) or 'no calls recorded'}\n" if job["connectors"] else ""
 
         results = "\n\n".join(
-            f"## {j['id']}: {j['title']}\n\nWorker: {worker_name(j['worker'])} · Round {j['round']} · Status: {j['status']}\n"
-            f"Files: {', '.join(j['files'][:20]) or 'none'}\n{calls(j)}\n{clip(j['output'], 9000 if j['round'] == self.round else 1500)}"
+            f"## {j['id']}: {j['title']}\n\n{'Helper for ' + j['parent'] + '. ' if j['parent'] else ''}Worker: {worker_name(j['worker'])} · Round {j['round']} · Status: {j['status']}\n"
+            f"Files: {', '.join(j['files'][:20]) or 'none'}\n{calls(j)}\n{clip(j['output'], 1500 if j['round'] != self.round else 2500 if j['parent'] else 9000)}"
             for j in self.jobs)
         left = self.config["rounds"] - self.round
         prompt = REVIEW_PROMPT.format(
@@ -741,6 +834,8 @@ class TeamRun:
             if self.boss["status"] == "Running":
                 self.boss.update(status="Stopped" if self.stop.is_set() else "Failed", ended=time.time())
         self.refresh()
+        if self.folder:
+            skills.withdraw(self.folder)  # before the commit: these are our own copies
         if self.workspace:
             try:
                 from . import gitops
@@ -748,8 +843,6 @@ class TeamRun:
                 self.workspace.update(stats)
             except Exception as exc:
                 self.publish({"type": "toast", "level": "error", "text": f"Could not commit the team's changes: {exc}"})
-        if self.folder and not self.repo:
-            shutil.rmtree(self.folder / "_skills", ignore_errors=True)  # our own copies for the workers
         state = "stopped" if self.stop.is_set() else "partial" if self.error or not self.success or any(
             j["status"] != "Done" for j in self.jobs if j["round"] == self.round) else "done"
         try:
@@ -806,7 +899,7 @@ def save_report(run, state):
         cell = lambda value: str(value).replace("|", "/")
         for j in run.jobs:
             tools = ", ".join([*j["connectors"], *j["skills"], *(["web"] if j["web"] else [])]) or "—"
-            rows.append(f"| {cell(j['title'])} | {worker_name(j['worker'])}{' · ' + j['model'] if j['model'] else ''} | {cell(tools)} | {j['status']} |")
+            rows.append(f"| {'↳ ' * j['level']}{cell(j['title'])} | {worker_name(j['worker'])}{' · ' + j['model'] if j['model'] else ''} | {cell(tools)} | {j['status']} |")
         parts.append(f"## Plan\n\n{run.summary}\n\n" + "\n".join(rows))
     files = [f for j in run.jobs for f in j["files"]]
     if run.folder and not run.repo and files:
@@ -825,7 +918,9 @@ def save_report(run, state):
         parts.append("## Jobs")
         for j in run.jobs:
             took = f" · {j['ended'] - j['started']:.0f}s" if j["started"] and j["ended"] else ""
-            parts.append(f"### {j['title']}\n\n**Worker:** {worker_name(j['worker'])}\n\n**State:** {j['status']}{took}\n\n"
+            chosen = f"**Skills it chose:** {', '.join(j['skills'])}\n\n" if j["skills"] else ""
+            helps = f" (helper for “{next(x['title'] for x in run.jobs if x['id'] == j['parent'])}”)" if j["parent"] else ""
+            parts.append(f"### {j['title']}\n\n**Worker:** {worker_name(j['worker'])}{helps}\n\n**State:** {j['status']}{took}\n\n{chosen}"
                          f"**Brief:** {_demote(j['brief'])}\n\n{_demote(j['output'])}")
     report.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
     return report

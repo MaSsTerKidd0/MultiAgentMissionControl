@@ -56,6 +56,21 @@ def update_profile(fields):
     return public()
 
 
+def switch_skills(ids, on):
+    """Remember which skills missions may use."""
+    with _lock:
+        data = load()
+        data.setdefault("skills", {}).update({str(i).lower()[:120]: bool(on) for i in list(ids)[:2000]})
+        _save(data)
+
+
+def save_skill_paths(paths):
+    with _lock:
+        data = load()
+        data.update(skillPaths=paths, skillScan=time.time())
+        _save(data)
+
+
 def add_model(agent_id, model_id, label=""):
     if agent_id not in core.AGENTS:
         raise ValueError("Unknown agent.")

@@ -751,10 +751,10 @@ class Run:
         self.publish({"type": "run", "snapshot": self.snapshot()})
 
     def worker(self, agent_id):
-        from . import gitops
+        from . import gitops, skills
         spec = AGENTS[agent_id]
         self.set_status(agent_id, "Running")
-        workspace = None
+        workspace, offered, context = None, [], self.handoff
         try:
             executable = agent_executable(spec["command"])
             if not executable:
@@ -765,13 +765,21 @@ class Run:
                     with self.lock:
                         self.lanes[agent_id]["worktree"] = workspace
                     self.emit(agent_id, "activity", f"Worktree ready · {workspace['branch']}")
+                    # The agent picks its own skills from a short list; opening them needs file tools, so build runs only.
+                    offered = skills.shortlist(skills.enabled(self.vault), f"{self.mission} {self.lanes[agent_id]['angle']}")
+                    skills.offer(offered, workspace["path"])
+                    context = ((context or "") + skills.menu(offered)) or None
                 status, reply = run_agent(agent_id, executable, self.mission, self.lanes[agent_id], self.memory,
-                                          self.handoff, self.stop, self.photos, self.servers,
+                                          context, self.stop, self.photos, self.servers,
                                           lambda kind, value: self.emit(agent_id, kind, value),
                                           workspace=workspace, budget=self.budget, timeout=self.timeout)
         except Exception as exc:  # keep the other lanes alive
             status, reply = "Failed", f"{type(exc).__name__}: {exc}"
         if workspace:
+            chosen = skills.used(self.lanes[agent_id]["activity"], offered)
+            if chosen:
+                self.emit(agent_id, "activity", f"Skills it chose · {', '.join(chosen)}")
+            skills.withdraw(workspace["path"])
             try:
                 stats = gitops.commit_agent_work(workspace, f"{spec['name']}: {self.mission[:60]}\n\n"
                                                             f"Mission Control run {self.id}")

@@ -8,8 +8,8 @@ const PHASES = { planning: "Making the plan", approval: "Waiting for your OK", w
 
 Object.assign(S, {
   missionMode: store.get("missionMode", "boss"),
-  team: { boss: { agent: "claude", model: "", effort: "" }, members: {}, connectors: {}, skillsOff: [], web: true, approve: true,
-    minutes: 20, budget: "", rounds: 3, ...store.get("team", {}) },
+  team: { boss: { agent: "claude", model: "", effort: "" }, members: {}, connectors: {}, web: true, approve: true,
+    minutes: 20, budget: "", rounds: 3, helpers: 1, ...store.get("team", {}) },
   teamInfo: null,
 });
 const saveTeam = () => { store.set("team", S.team); renderTeamPill(); };
@@ -69,7 +69,7 @@ function teamPayload(mission) {
   const members = {};
   for (const w of teamWorkers()) { const m = memberOf(w.id); if (w.found && m.on) members[w.id] = m; }
   return { mission, boss: S.team.boss, members, web: S.team.web, approve: S.team.approve, minutes: S.team.minutes,
-    budget: S.team.budget || null, rounds: S.team.rounds, skillsOff: S.team.skillsOff,
+    budget: S.team.budget || null, rounds: S.team.rounds, helpers: S.team.helpers,
     connectors: teamConnectors().filter((c) => c.on).map((c) => ({ id: c.id, agents: c.agents })),
     photos: S.photos.map((p) => p.id), project: S.projectSel || null, repo: S.repoSel || null };
 }
@@ -90,8 +90,6 @@ async function startTeamRun() {
 /* ================= team & tools ================= */
 function teamModal() {
   const conns = teamConnectors();
-  const skillsOff = new Set(S.team.skillsOff);
-  const skills = S.teamInfo?.skills || [];
   openModal(`
     <div class="modal wide" id="teamModal" role="dialog" aria-label="Team and tools">
       <h2>Team and tools</h2>
@@ -115,15 +113,16 @@ function teamModal() {
         </div>`).join("")}</div>
         <p class="small-note muted">A connector lets a worker act in that app, so its changes there are real. Two jobs never use the same one at once.</p>`
         : `<p class="small-note muted">No connectors found. Add one on the Connectors screen.</p>`}
-      <details class="tm-skills"><summary>Skills <span class="muted" id="tmSkillCount">${skills.filter((s) => !skillsOff.has(s.name)).length} of ${skills.length} on</span></summary>
-        <div class="tm-skill-list">${skills.map((s) => `<label class="pick" title="${esc(s.about)}"><input type="checkbox" data-tm-skill="${esc(s.name)}" ${skillsOff.has(s.name) ? "" : "checked"}>
-          <span><b>${esc(s.name)}</b><small>${esc(s.about)}</small></span></label>`).join("")}</div></details>
+      <div class="section-title">Skills</div>
+      <p class="tm-skills">${S.teamInfo?.skillsOn ?? "?"} skills are on. For every job, the worker sees the few that fit and picks what to use. <button type="button" class="link" data-tm-skills>Open the Skills list</button></p>
       <div class="section-title">How it runs</div>
       <label class="pick"><input type="checkbox" data-tm-opt="approve" ${S.team.approve ? "checked" : ""}>Show me the plan before work starts</label>
       <label class="pick"><input type="checkbox" data-tm-opt="web" ${S.team.web ? "checked" : ""}>Workers may search the web</label>
       <div class="tm-limits">
         <label class="field"><span>Minutes per job</span><input type="number" min="1" max="120" data-tm-opt="minutes" value="${esc(S.team.minutes)}"></label>
         <label class="field"><span>Rounds of work</span><input type="number" min="1" max="5" data-tm-opt="rounds" value="${esc(S.team.rounds)}"></label>
+        <label class="field"><span>Workers may get helpers</span><select data-tm-opt="helpers">${[[0, "No"], [1, "Yes, when they decide to"], [2, "Yes, and helpers may too"]].map(([v, l]) =>
+          `<option value="${v}" ${v === S.team.helpers ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>Budget in $ (Claude only)</span><input type="number" min="0.05" max="100" step="0.05" placeholder="none" data-tm-opt="budget" value="${esc(S.team.budget)}"></label>
       </div>
       <footer><button class="btn primary" data-close>Done</button></footer>
@@ -141,12 +140,7 @@ function onTeamInput(e) {
   else if (d.tmRole) member(d.tmRole, { role: t.value });
   else if (d.tmModel) member(d.tmModel, { model: t.value });
   else if (d.tmConn) { conn(d.tmConn, { on: t.checked }); t.closest(".tm-row").classList.toggle("off", !t.checked); }
-  else if (d.tmSkill) {
-    const off = new Set(S.team.skillsOff);
-    if (t.checked) off.delete(d.tmSkill); else off.add(d.tmSkill);
-    S.team.skillsOff = [...off];
-    $("#tmSkillCount").textContent = `${$$("[data-tm-skill]").filter((x) => x.checked).length} of ${$$("[data-tm-skill]").length} on`;
-  } else if (d.tmOpt) S.team[d.tmOpt] = t.type === "checkbox" ? t.checked : t.value === "" ? "" : Number(t.value);
+  else if (d.tmOpt) S.team[d.tmOpt] = t.type === "checkbox" ? t.checked : t.value === "" ? "" : Number(t.value);
   else return;
   saveTeam();
 }
@@ -183,17 +177,20 @@ function jobCardHTML(j) {
   const model = j.model ? w.models?.find((m) => m.id === j.model)?.label || j.model : "";
   const title = (id) => S.run.jobs.find((x) => x.id === id)?.title || id;
   const planned = S.run.phase === "approval" || S.run.phase === "planning";
+  const waits = { Queued: "Waiting", Waiting: "Helpers at work" };
+  const opened = j.activity.join("\n");  // a running worker's choice shows as soon as it opens the skill
+  const chips = planned ? j.suggested : [...new Set([...j.skills, ...j.offered.filter((s) => new RegExp(`\\.mc-skills[\\\\/]+${s.replace(/[^\w.-]+/g, "-").replace(/\./g, "\\.")}[\\\\/]`, "i").test(opened))])];
   const pics = j.files.filter((f) => IMG_FILE.test(f)), other = j.files.filter((f) => !IMG_FILE.test(f));
   const last = j.activity[j.activity.length - 1];
   return `
-    <article class="tr-job ${live ? "is-running" : ""}" data-job="${esc(j.id)}" style="--agent:${w.color}">
+    <article class="tr-job ${live ? "is-running" : ""} ${j.parent ? "is-helper" : ""}" data-job="${esc(j.id)}" style="--agent:${w.color}">
       <header><span class="avatar sm">${esc(w.name[0])}</span>
-        <div class="lane-title"><b>${esc(j.title)}</b><small>${esc(w.name)}${model ? ` · ${esc(model)}` : ""}</small></div>
+        <div class="lane-title"><b>${esc(j.title)}</b><small>${esc(w.name)}${model ? ` · ${esc(model)}` : ""}${j.parent ? ` · helps “${esc(title(j.parent))}”` : ""}</small></div>
         <span class="timer" data-job-timer="${esc(j.id)}">${jobTime(j)}</span>
-        ${planned ? "" : `<span class="status ${statusClass(j.status)}"><i></i>${esc(j.status === "Queued" ? "Waiting" : j.status)}</span>`}</header>
-      ${j.connectors.length || j.skills.length || j.web || j.depends_on.length ? `<div class="tr-tags">
+        ${planned ? "" : `<span class="status ${statusClass(j.status)}"><i></i>${esc(waits[j.status] || j.status)}</span>`}</header>
+      ${j.connectors.length || chips.length || j.web || j.depends_on.length ? `<div class="tr-tags">
         ${j.connectors.map((c) => `<span class="chip mc" title="Connector">${esc(c)}</span>`).join("")}${j.web ? `<span class="chip plain">Web</span>` : ""}
-        ${j.skills.map((s) => `<span class="chip plain" title="Skill">${esc(s)}</span>`).join("")}
+        ${chips.map((s) => `<span class="chip plain" title="${planned ? "Skill the boss suggests; the worker decides" : "Skill this worker chose"}">${esc(s)}</span>`).join("")}
         ${j.depends_on.length ? `<small class="muted">after ${esc(j.depends_on.map(title).join(", "))}</small>` : ""}</div>` : ""}
       ${planned ? `<div class="tr-brief">${md(j.brief)}</div>` : `<details class="tr-more"><summary>What the boss asked for</summary><div class="tr-brief">${md(j.brief)}</div></details>`}
       ${pics.length && S.run.folder ? `<div class="tr-pics">${pics.map((f) => `<button data-team-pic="${esc(f)}" title="${esc(f)}"><img src="${esc(fileUrl(f))}" alt="${esc(f.split("/").pop())}" loading="lazy"></button>`).join("")}</div>` : ""}
@@ -222,7 +219,7 @@ function renderTeam() {
 
 function renderTeamRunbar() {
   const run = S.run, jobs = run.jobs, ended = jobs.filter((j) => j.ended).length;
-  $("#runTitle").textContent = runActive() ? (run.phase === "working" ? `${PHASES.working} · ${ended} of ${jobs.length} jobs done` : PHASES[run.phase])
+  $("#runTitle").textContent = runActive() ? (run.phase === "working" ? `${PHASES.working} · ${ended} of ${jobs.length} job${jobs.length === 1 ? "" : "s"} done` : PHASES[run.phase])
     : { done: "Mission complete", partial: "Finished with issues", stopped: "Stopped" }[run.state] || run.state;
   $("#runDot").className = "dot " + (run.phase === "approval" && runActive() ? "warn" : runActive() ? "live" : run.state === "done" ? "ok" : "warn");
   $("#runProgress").style.width = `${!runActive() ? 100 : jobs.length ? (ended / jobs.length) * 100 : 0}%`;
@@ -276,6 +273,7 @@ function onTeamEvent(ev) {
   $("#teamPill").addEventListener("click", async () => { if (!S.teamInfo) await loadTeamInfo(); teamModal(); });
   $("#modal").addEventListener("input", (e) => { if (e.target.closest("#teamModal")) onTeamInput(e); });
   $("#modal").addEventListener("click", (e) => {
+    if (e.target.closest("[data-tm-skills]")) { closeModal(); return setView("skills"); }
     const b = e.target.closest("[data-tm-who]");
     if (!b) return;
     const c = teamConnectors().find((x) => x.name === b.dataset.tmWho);

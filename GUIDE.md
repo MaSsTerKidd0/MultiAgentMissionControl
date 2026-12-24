@@ -23,14 +23,14 @@ Which plans include each agent, and how much you can use it, is up to each compa
 
 ## 2. Install
 
-1. Download `MissionControl-Setup-0.0.1.exe` from the [Releases page](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases).
+1. Download `MissionControl-Setup-0.0.2.exe` from the [Releases page](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases).
 2. Run it. It installs for your Windows user only and doesn't ask for administrator rights.
 3. Open **Mission Control** from the Start menu.
 
 **Windows may show "Windows protected your PC".** The installer isn't signed with a paid certificate, so Windows doesn't know it. To check that your file is the original, compare its SHA-256 with the one on the release page:
 
 ```powershell
-Get-FileHash .\MissionControl-Setup-0.0.1.exe
+Get-FileHash .\MissionControl-Setup-0.0.2.exe
 ```
 
 If they match, choose **More info**, then **Run anyway**. If they don't, delete the file.
@@ -58,7 +58,10 @@ Never send your `.env` file to anyone.
 3. Write what you want, for example: *Research three names for a coffee shop, then make a simple logo picture for the best one.*
 4. Press **Run**. The boss shows its plan.
 5. Press **Start the team**, or write what to change and press **Change the plan**.
-6. When it is done, press **Open files** or read the report under **History**.
+6. When it is done, look at **Results** under the boss's answer: the finished files, marked *Created* or *Changed*, and the steps made in a connected app. Click one to open it at the side. Each opens in its own tab, and **What changed** shows new lines in green and old ones in red. **Open files** opens the folder, and the report is under **History**.
+7. Not quite right? Write to the boss in the box under its answer, for example *make the logo blue*. You can add a picture. The boss answers, or gives the team new jobs.
+
+You can also write while the team works: the boss reads it at its next check. To go on with an older mission, open it in **History** and press **Talk to the boss**.
 
 ## 5. Team & tools
 
@@ -93,11 +96,20 @@ Updating or removing the program keeps the first two. Delete them yourself if yo
 
 Missions are sent to the AI companies whose agents you use. Don't put secrets in a mission, a note or `Memory.md`.
 
-## 8. If something goes wrong
+## 8. Updates
+
+When there is a newer version, **Update to …** appears at the bottom of the sidebar. Click it to read what is new, then choose **Update now** or **Later**. The app downloads the installer from this project's GitHub page, checks it, closes for a few seconds and comes back as the new version. Your notes and settings stay. It never updates by itself, and not during a mission. The first time you open a new version, a **What's new** window shows what changed.
+
+Once a day it asks GitHub for the public list of versions. Nothing about you or your notes is sent. You can switch that off under **Profile → Settings → Updates**.
+
+**Coming from 0.0.1?** That version can't update itself yet. Download the new installer once and run it over the old one.
+
+## 9. If something goes wrong
 
 - **An agent says "Not installed":** open a new PowerShell and run its command, such as `claude --version`. If that works, restart Mission Control.
 - **An agent fails at once:** check **Profile → Connections**. It may be signed out or over its limit.
 - **"Close Mission Control" during setup:** close the window, wait about 30 seconds, then press Retry.
+- **An update didn't work:** your old version still runs. Try again, or download the installer from the Releases page. The log is `%LOCALAPPDATA%\MissionControl\updates\last-update.log`.
 - **No window opens:** open `http://127.0.0.1:47832` in Edge, and look at `Documents\Mission Control\.mission-control\server.log`.
 
 Report problems under [Issues](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/issues). Remove names, paths and keys from anything you paste there.

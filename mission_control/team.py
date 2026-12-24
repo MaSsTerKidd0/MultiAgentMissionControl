@@ -14,7 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import core, skills
+from . import core, results, skills
 from .core import AGENTS
 
 IMAGES = "images"
@@ -101,6 +101,7 @@ Reply with the complete new plan in the same JSON format."""
 
 REVIEW_PROMPT = """You are the boss of a team of AI agents. Your workers finished the jobs below. Check their work \
 against the mission, honestly: a job that failed or only claims success is not done.{pictures}
+{said}
 
 {choice}
 
@@ -147,8 +148,20 @@ FINAL_CHOICE = """This was the last round, so finish now: reply with a ```json b
 {"done": true, "success": true}, and after the block your final answer to the user in Markdown. Set "success" to false if \
 anything the user asked for is missing or failed its check."""
 ANSWER_RULES = """
+Also add "results" to that final JSON: the finished files the user should look at, best first, without drafts and replaced \
+versions, as [{"file": "path in the shared folder", "note": "what it is, in a few words"}].
 The final answer says, in short plain words: what was made and where it is (file names), what was checked, what did not \
 work, and what the user should do next."""
+
+TALK_PROMPT = """
+# The user wrote to you {when}
+
+{messages}
+
+Do what they ask. Where it differs from the mission, their newest message counts. If it is a question, or needs no new \
+work, choose B and answer it. Give new jobs only for what has to change, and build on the files that exist. When you give \
+jobs, add "reply" to the JSON: one or two sentences to the user about what you will do. A final answer responds to their \
+message and doesn't repeat what you told them before."""
 
 WORKER_PROMPT = """You are {name}, a worker in a team of AI agents led by {boss}. Do the job below and report back.
 
@@ -270,7 +283,7 @@ def parse_split(text):
 
 
 def clean_jobs(raw, config, servers, skill_names, existing, round_no, model_ids, taken=(), limit=MAX_JOBS_PER_ROUND,
-               parent=None):
+               parent=None, room=MAX_JOBS):
     """Turn a job list from the boss, or from a worker that splits its job (parent), into jobs Mission Control will run.
 
     existing: jobs that may be used in depends_on. taken: every id already in use. Returns (jobs, notes about what was
@@ -281,7 +294,7 @@ def clean_jobs(raw, config, servers, skill_names, existing, round_no, model_ids,
     taken = set(taken) | set(existing)
     labels = {s["label"].lower(): s for s in servers}
     by_skill = {name.lower(): name for name in skill_names}
-    room = min(limit, MAX_JOBS - len(taken))
+    room = min(limit, room)
     raw = [j for j in raw or [] if isinstance(j, dict) and str(j.get("brief") or "").strip()]
     if len(raw) > room:
         notes.append(f"Kept the first {max(room, 0)} of {len(raw)} jobs.")
@@ -398,6 +411,10 @@ class TeamRun:
         self.decision = None
         self.state, self.phase, self.report, self.started = "running", "planning", None, time.time()
         self.start_notes = []
+        self.marked, self.results, self.app_changes = [], [], []  # the boss's pick; finished files; what was done in live apps
+        self.chat = []                    # messages between the user and the boss, oldest first
+        self.max_round, self.spent_before, self.jobs_before = config["rounds"], 0, 0  # limits count per request
+        self.access = {s["label"]: dict(s["agents"]) for s in self.servers}
         self.jobs, self.summary, self.notes, self.answer, self.error, self.round = [], "", [], "", "", 0
         self.success = True  # the boss's own verdict on the finished mission
         self.workspace, self.folder = None, None
@@ -414,7 +431,8 @@ class TeamRun:
                 "report": self.report, "started": self.started, "project": self.project, "repo": self.repo,
                 "branch": (self.workspace or {}).get("branch"), "changes": (self.workspace or {}).get("files"),
                 "folder": folder, "boss": self.boss, "jobs": self.jobs, "summary": self.summary, "notes": self.notes,
-                "answer": self.answer, "error": self.error, "round": self.round, "rounds": self.config["rounds"],
+                "answer": self.answer, "error": self.error, "results": self.results, "app_changes": self.app_changes, "round": self.round, "rounds": self.max_round,
+                "chat": [{**{k: m[k] for k in ("who", "text", "at", "read")}, "pictures": len(m["pictures"])} for m in self.chat],
                 "connectors": [s["label"] for s in self.servers], "lanes": {}, "synthesis": None}))
 
     def publish(self, payload):
@@ -434,6 +452,9 @@ class TeamRun:
                 target["output"] += value
             elif kind == "activity":
                 target["activity"] = (target["activity"] + [value])[-200:]
+                change = results.app_change(self.servers, target, value)  # kept apart: the log above drops old lines
+                if change:
+                    self.app_changes = (self.app_changes + [change])[-2000:]
             elif kind == "usage":
                 target["usage"] = add_usage(target["usage"], value)
                 value = target["usage"]
@@ -475,7 +496,7 @@ class TeamRun:
             return sum((u or {}).get("cost") or 0 for u in [self.boss["usage"], *(j["usage"] for j in self.jobs)])
 
     def budget_left(self):
-        return None if self.config["budget"] is None else self.config["budget"] - self.spent()
+        return None if self.config["budget"] is None else self.config["budget"] - self.spent() + self.spent_before
 
     def ask_boss(self, prompt, photos=()):
         agent = self.boss["agent"]
@@ -564,12 +585,32 @@ class TeamRun:
 
     def set_plan(self, decision, first):
         jobs, notes = clean_jobs(decision.get("jobs"), self.config, self.servers, self.skills,
-                                 {} if first else {j["id"]: j for j in self.jobs}, self.round, self.model_ids)
+                                 {} if first else {j["id"]: j for j in self.jobs}, self.round, self.model_ids,
+                                 room=MAX_JOBS if first else self.room())
         with self.lock:
             self.jobs = jobs if first else self.jobs + jobs
             self.notes = self.start_notes + notes if first else (self.notes + notes)[-20:]
             self.summary = str(decision.get("summary") or self.summary).strip()[:1500]
         return jobs
+
+    def room(self):
+        return MAX_JOBS - (len(self.jobs) - self.jobs_before)
+
+    def wait_for_ok(self):
+        """Show the plan and wait. Returns None for go, or what the user wants changed."""
+        with self.lock:
+            back, self.phase = self.phase, "approval"
+            self.decided.clear()
+        self.refresh()
+        deadline = time.monotonic() + APPROVAL_SECONDS
+        while not self.decided.wait(0.3):
+            if self.stop.is_set():
+                raise InterruptedError
+            if time.monotonic() > deadline:
+                raise RuntimeError("The plan waited two hours for your OK, so the mission was closed.")
+        with self.lock:
+            self.phase = back
+        return None if self.decision[0] == "go" else self.decision[1]
 
     def plan(self):
         prompt = PLAN_PROMPT.format(boss=self.boss["agent"], max_jobs=MAX_JOBS_PER_ROUND, rounds=self.config["rounds"],
@@ -584,23 +625,11 @@ class TeamRun:
                     self.answer = rest
                     return False
                 raise RuntimeError("The boss returned a plan without jobs. Say more about what you want and run it again.")
-            if not self.config["approve"]:
+            text = "\n\n".join(m["text"] for m in self.take_messages()) or None  # written while the boss was planning
+            if text is None and self.config["approve"]:
+                text = self.wait_for_ok()
+            if text is None:
                 return True
-            with self.lock:
-                self.phase = "approval"
-                self.decided.clear()
-            self.refresh()
-            deadline = time.monotonic() + APPROVAL_SECONDS
-            while not self.decided.wait(0.3):
-                if self.stop.is_set():
-                    raise InterruptedError
-                if time.monotonic() > deadline:
-                    raise RuntimeError("The plan waited two hours for your OK, so the mission was closed.")
-            action, text = self.decision
-            if action == "go":
-                return True
-            with self.lock:
-                self.phase = "planning"
             extra = CHANGE_PROMPT.format(plan=json.dumps(decision, ensure_ascii=False, indent=1), change=text)
 
     # ---- the workers ----
@@ -615,10 +644,13 @@ class TeamRun:
         return connectors.for_agent([s for s in self.servers if s["label"] in job["connectors"]], job["worker"], job["access"])
 
     def prepare_folder(self):
-        """Where workers save files: a branch of the repository, or a new folder under Missions/Files."""
+        """Where workers save files: a branch of the repository, or a new folder under Missions/Files. Kept for follow-ups."""
+        if self.folder and self.folder.is_dir():
+            return
         if self.repo:
             from . import gitops
-            self.workspace = gitops.create_agent_worktree(self.vault, self.repo, self.id, "team")
+            again = f"-{self.round}" if self.workspace else ""  # the first branch was merged or discarded meanwhile
+            self.workspace = gitops.create_agent_worktree(self.vault, self.repo, self.id, "team" + again)
             self.folder = Path(self.workspace["path"])
         else:
             slug = re.sub(r"[^\w]+", "-", self.mission.lower()).strip("-")[:40].strip("-") or "mission"
@@ -633,6 +665,8 @@ class TeamRun:
         return path
 
     def list_files(self):
+        if not self.folder or not self.folder.is_dir():
+            return {}
         return {p.relative_to(self.folder).as_posix(): p.stat().st_mtime for p in self.folder.rglob("*")
                 if p.is_file() and not {".git", skills.COPIES, "node_modules", "__pycache__"} & set(p.relative_to(self.folder).parts)}
 
@@ -679,7 +713,7 @@ class TeamRun:
                      f"jobs' folders next to it, in {self.folder}")
         return WORKER_PROMPT.format(
             name=worker_name(job["worker"]), boss=worker_name(self.boss["agent"]), place=place, tools=can + ".",
-            title=job["title"], brief=job["brief"], mission=clip(self.mission, 1500) if job["level"] else self.mission,
+            title=job["title"], brief=job["brief"], mission=self.full_mission(1500 if job["level"] else None),
             inputs=f"\n# Results you build on\n{inputs}" if inputs else "",
             skills=skills.menu(offered, {s.lower() for s in job["suggested"]}), split=split,
             context=self.describe_context(helper=job["level"] > 0))
@@ -701,7 +735,7 @@ class TeamRun:
 
     def may_split(self, job):
         with self.lock:
-            return not job["split"] and job["level"] < self.config["helpers"] and len(self.jobs) < MAX_JOBS
+            return not job["split"] and job["level"] < self.config["helpers"] and self.room() > 0
 
     def split_job(self, job, parts):
         """Add a worker's helpers behind its job. Returns False when none are left after checking."""
@@ -709,7 +743,7 @@ class TeamRun:
             ready = {j["id"]: j for j in self.jobs if j["id"] in job["depends_on"]}
             servers = [s for s in self.servers if s["label"] in job["connectors"]]  # never more than the job itself has
             helpers, notes = clean_jobs(parts, self.config, servers, self.skills, ready, job["round"], self.model_ids,
-                                        taken={j["id"] for j in self.jobs}, limit=MAX_HELPERS, parent=job)
+                                        taken={j["id"] for j in self.jobs}, limit=MAX_HELPERS, parent=job, room=self.room())
             job["split"] = True
             self.notes = (self.notes + notes)[-20:]
             index = self.jobs.index(job) + 1
@@ -815,14 +849,15 @@ class TeamRun:
             if job["status"] in ("Queued", "Waiting"):
                 self.set_job(job, "Stopped", "The mission was stopped before this job was finished.")
 
-    def review(self):
-        """Returns True when the boss is satisfied (or out of rounds) and wrote the answer."""
+    def review_prompt(self, messages, talk):
+        """(prompt, pictures) for the boss: what the team delivered, and what the user said since."""
         from mission_photos import load_photo_bytes
         latest = [j for j in self.jobs if j["round"] == self.round]
-        pictures = []
+        given = list(self.photos[-3:])  # the user's own pictures go along every time: each check is a new session
+        pictures = list(given)
         for job in latest:
             for name in job["files"]:
-                if name.lower().endswith(IMAGE_SUFFIXES) and len(pictures) < 4:
+                if name.lower().endswith(IMAGE_SUFFIXES) and len(pictures) < 6:
                     try:
                         pictures.append(load_photo_bytes(name, (self.folder / name).read_bytes()))
                     except (OSError, ValueError):
@@ -839,46 +874,145 @@ class TeamRun:
                     contents.append(f"## {name}\n\n````\n{text}\n````")
 
         def calls(job):  # recorded by Mission Control, so the boss can tell a real connector call from a claimed one
-            lines = [a for a in job["activity"] if a.startswith(("Connector", "Approved connector"))]
+            lines = [a for a in job["activity"] if results.connector_call(self.servers, a)]
             return f"Connector log: {clip('; '.join(lines), 1500) or 'no calls recorded'}\n" if job["connectors"] else ""
 
-        results = "\n\n".join(
+        done = "\n\n".join(
             f"## {j['id']}: {j['title']}\n\n{'Helper for ' + j['parent'] + '. ' if j['parent'] else ''}Worker: {worker_name(j['worker'])} · Round {j['round']} · Status: {j['status']}\n"
             f"Files: {', '.join(j['files'][:20]) or 'none'}\n{calls(j)}\n{clip(j['output'], 1500 if j['round'] != self.round else 2500 if j['parent'] else 9000)}"
             for j in self.jobs)
-        left = self.config["rounds"] - self.round
+        left = self.max_round - self.round
+        said = ""
+        if messages:
+            said = TALK_PROMPT.format(when="after your last answer" if talk else "while the team was working",
+                                      messages="\n\n".join(f"> {m['text']}" for m in messages))
+        earlier = [m for m in self.chat if m not in messages]
+        if earlier:
+            said += "\n\n# Your conversation with the user so far\n\n" + "\n\n".join(
+                f"**{'User' if m['who'] == 'user' else 'You'}:** {clip(m['text'], 2500)}" for m in earlier[-10:])
         prompt = REVIEW_PROMPT.format(
-            results=results, contents="\n\n".join(contents) or "None.", folder=self.folder, files="\n".join(f"- {f}" for f in sorted(self.list_files())[:80]) or "None.",
-            pictures=(" The attached pictures are, in order: " + ", ".join(p.path.name for p in pictures) + ". Look at them."
-                      if pictures else ""),
+            said=said, results=done or "No jobs yet.", contents="\n\n".join(contents) or "None.",
+            folder=self.folder or "not made yet", files="\n".join(f"- {f}" for f in sorted(self.list_files())[:80]) or "None.",
+            pictures=(" The attached pictures are, in order: " + ", ".join(
+                p.path.name + (" (from the user)" if i < len(given) else " (made by the team)") for i, p in enumerate(pictures))
+                + ". Look at them." if pictures else ""),
             choice=(REVIEW_CHOICE.format(left=left, format=JOB_FORMAT) if left > 0 else FINAL_CHOICE) + ANSWER_RULES, **self.common())
-        decision, rest = self.ask_boss(prompt, pictures)
-        if left > 0 and not decision.get("done") and decision.get("jobs"):
-            with self.lock:
-                self.round += 1
-            if self.set_plan(decision, first=False):
-                return False
-        self.answer = rest or str(decision.get("answer") or decision.get("summary") or "").strip()
-        self.success = decision.get("success") is not False
-        return True
+        return prompt, pictures
 
-    def work(self):
+    def consult(self, talk=False):
+        """Ask the boss what is next. Returns True when there are new jobs to run, False when it answered the user.
+
+        talk: the mission was finished and the user wrote again, so new jobs wait for the user's OK like a first plan.
+        """
+        messages = []
+        while True:
+            messages += self.take_messages()
+            decision, rest = self.ask_boss(*self.review_prompt(messages, talk))
+            if self.unread():
+                continue  # the user wrote while the boss was thinking: decide again with that
+            if self.max_round > self.round and not decision.get("done") and decision.get("jobs"):
+                known = {j["id"] for j in self.jobs}
+                with self.lock:
+                    self.round += 1
+                if self.set_plan(decision, first=False):
+                    change = self.wait_for_ok() if talk and self.config["approve"] else None
+                    if change is None:
+                        if messages:
+                            self.add_message("boss", str(decision.get("reply") or decision.get("summary") or "").strip())
+                        return True
+                    with self.lock:
+                        self.jobs = [j for j in self.jobs if j["id"] in known]
+                        self.round -= 1
+                    self.add_message("user", change)
+                    continue
+                with self.lock:
+                    self.round -= 1
+            self.answer = rest or str(decision.get("answer") or decision.get("reply") or decision.get("summary") or "").strip()
+            self.success = decision.get("success") is not False
+            if isinstance(decision.get("results"), list):
+                self.marked = decision["results"][:60]
+            self.add_message("boss", self.answer)
+            return False
+
+    # ---- talking with the user ----
+    def add_message(self, who, text, pictures=()):
+        if not text:
+            return
+        with self.lock:
+            self.chat.append({"who": who, "text": text, "at": time.time(), "pictures": tuple(pictures), "read": who == "boss"})
+
+    def unread(self):
+        with self.lock:
+            return any(not m["read"] for m in self.chat)
+
+    def take_messages(self):
+        with self.lock:
+            new = [m for m in self.chat if not m["read"]]
+            for m in new:
+                m["read"] = True
+            return new
+
+    def say(self, text, pictures=()):
+        """The user talks to the boss: at the boss's next decision while the team works, or straight away afterwards."""
+        text = text.strip()[:6000] or ("Look at the attached picture." if pictures else "")
+        if not text:
+            raise ValueError("Write a message first.")
+        with self.lock:
+            if self.state == "saving":
+                raise ValueError("The mission is being saved. Send your message again in a moment.")
+            self.photos += tuple(pictures)
+            if self.state == "running":
+                if self.phase == "approval":
+                    return self.decide("change", text)
+                self.add_message("user", text, pictures)
+                self.max_round = max(self.max_round, self.round + 1)  # there must be room to act on it
+            else:
+                self.add_message("user", text, pictures)
+                self.stop.clear()
+                self.state, self.phase, self.error, self.notes = "running", "talking", "", []
+                self.max_round = self.round + self.config["rounds"]
+                self.spent_before, self.jobs_before = self.spent(), len(self.jobs)
+                threading.Thread(target=self.work, args=(True,), daemon=True).start()
+        self.refresh()
+
+    def full_mission(self, limit=None):
+        """The mission for a worker, with what the user added later."""
+        later = [m["text"] for m in self.chat if m["who"] == "user"]
+        text = clip(self.mission, limit) if limit else self.mission
+        return text + ("\n\nThe user added later:\n" + "\n".join(f"- {clip(m, 1500)}" for m in later[-6:]) if later else "")
+
+    @property
+    def log_title(self):
+        said = [m["text"] for m in self.chat if m["who"] == "user"]
+        return "Follow-up: " + said[-1].splitlines()[0] if said else self.mission.splitlines()[0]
+
+    def work(self, talk=False):
         try:
-            self.round = 1
             self.prepare_connectors()
-            go = self.plan()
-            if go:
-                self.prepare_folder()
-            while go:
+            if talk:
+                self.notes = list(self.start_notes)
+                more = self.consult(talk=True)
+            else:
+                self.round = 1
+                more = self.plan()
+                if not more:
+                    self.add_message("boss", self.answer)
+            while True:
+                if more:
+                    self.prepare_folder()
+                    self.marked = []  # new work: the earlier pick no longer holds
+                    with self.lock:
+                        self.phase = "working"
+                    self.refresh()
+                    self.run_jobs()
+                    if self.stop.is_set():
+                        raise InterruptedError
                 with self.lock:
-                    self.phase = "working"
-                self.refresh()
-                self.run_jobs()
-                if self.stop.is_set():
-                    raise InterruptedError
-                with self.lock:
+                    if not more and not self.unread():
+                        self.state = self.phase = "saving"  # from here a new message is refused, so none gets lost
+                        break
                     self.phase = "reviewing"
-                go = not self.review()
+                more = self.consult()
         except InterruptedError:
             self.error = "You stopped the mission."
         except Exception as exc:
@@ -900,6 +1034,10 @@ class TeamRun:
                 self.workspace.update(stats)
             except Exception as exc:
                 self.publish({"type": "toast", "level": "error", "text": f"Could not commit the team's changes: {exc}"})
+        try:
+            self.results = results.collect(self)
+        except Exception as exc:  # the overview is a help, not a condition for saving
+            self.publish({"type": "toast", "level": "error", "text": f"Could not list the results: {exc}"})
         state = "stopped" if self.stop.is_set() else "partial" if self.error or not self.success or any(
             j["status"] != "Done" for j in self.jobs if j["round"] == self.round) else "done"
         try:
@@ -908,13 +1046,52 @@ class TeamRun:
             report = None
             self.publish({"type": "toast", "level": "error", "text": f"Could not save the report: {exc}"})
         with self.lock:
-            self.report, self.state, self.phase = report, state, "finished"
+            self.report, self.state, self.phase = report or self.report, state, "finished"
+        try:
+            self.save_state()
+        except Exception as exc:  # the mission itself is finished; never leave the screen waiting
+            self.publish({"type": "toast", "level": "error", "text": f"This mission can't be continued later: {exc}"})
         if self.on_finish:
             try:
                 self.on_finish(self)
             except Exception as exc:
                 self.publish({"type": "toast", "level": "error", "text": f"Could not update the note: {exc}"})
         self.refresh()
+
+
+    # ---- continue on another day ----
+    KEPT = ("id", "mission", "config", "jobs", "chat", "summary", "notes", "answer", "error", "round", "success", "state",
+            "report", "started", "repo", "project", "workspace", "boss", "marked", "results", "app_changes")
+
+    def save_state(self):
+        """Everything needed to talk on after a restart. Connectors are kept by id only: their settings may hold keys."""
+        if not self.report:
+            return
+        data = {k: getattr(self, k) for k in self.KEPT}
+        data["chat"] = [{**m, "pictures": []} for m in self.chat]
+        data["folder"] = self.folder.relative_to(self.vault).as_posix() if self.folder else None
+        data["connectors"] = [{"id": s["id"], "label": s["label"], "agents": self.access.get(s["label"], s["agents"])} for s in self.servers]
+        path = state_file(self.vault, self.report)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def restore(self, data):
+        for key in self.KEPT:
+            setattr(self, key, data.get(key, getattr(self, key)))  # older missions lack the newer fields
+        self.folder = self.vault / data["folder"] if data["folder"] else None
+        self.phase, self.max_round, self.jobs_before = "finished", self.round, len(self.jobs)
+        return self
+
+
+def state_file(vault, report):
+    return vault / ".mission-control" / "runs" / f"{Path(report).stem}.json"
+
+
+def load_state(vault, report):
+    try:
+        return json.loads(state_file(vault, report).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ValueError("This mission can't be continued: only missions finished with this version or later can.") from None
 
 
 def _demote(text):
@@ -926,7 +1103,7 @@ def save_report(run, state):
     folder = run.vault / "Missions"
     folder.mkdir(exist_ok=True)
     now = dt.datetime.now().astimezone()
-    report = folder / f"Mission {now:%Y-%m-%d %H%M%S} {uuid.uuid4().hex[:6]}.md"
+    report = folder / (run.report or f"Mission {now:%Y-%m-%d %H%M%S} {uuid.uuid4().hex[:6]}.md")  # a follow-up updates it
     totals = {}
     for worker, usage in [(run.boss["agent"], run.boss["usage"]), *((j["worker"], j["usage"]) for j in run.jobs)]:
         if usage:  # pictures are made by Antigravity, so they count toward its plan
@@ -951,6 +1128,10 @@ def save_report(run, state):
     if run.error:
         result = f"**Stopped early:** {run.error}\n\n{result}"
     parts.append(f"## Result\n\n*By {worker_name(run.boss['agent'])}{boss_model}, the boss*\n\n{result}")
+    if any(m["who"] == "user" for m in run.chat):
+        answered = run.chat[-1]["who"] == "boss"
+        talk = "\n\n".join(f"**{'You' if m['who'] == 'user' else 'Boss'}:** {_demote(m['text'])}" for m in (run.chat[:-1] if answered else run.chat))
+        parts.append(f"## Conversation\n\n{talk}" + ("\n\n*The boss's latest answer is the result above.*" if answered else ""))
     if run.jobs:
         rows = ["| Job | Worker | Tools | Status |", "|---|---|---|---|"]
         cell = lambda value: str(value).replace("|", "/")
@@ -961,8 +1142,12 @@ def save_report(run, state):
     files = [f for j in run.jobs for f in j["files"]]
     if run.folder and not run.repo and files:
         base = run.folder.relative_to(run.vault).as_posix()
-        shown = [f"![[{base}/{f}|320]]" if f.lower().endswith(IMAGE_SUFFIXES) else f"- [[{base}/{f}]]" for f in dict.fromkeys(files)]
-        parts.append("## Files\n\n" + "\n".join(shown))
+        link = lambda f, note="": (f"![[{base}/{f}|320]]" if f.lower().endswith(IMAGE_SUFFIXES) else f"- [[{base}/{f}]]") + (f" {note}" if note else "")
+        final = [r["file"] for r in run.results]
+        parts.append("## Files\n\n" + "\n".join(link(r["file"], r["note"]) for r in run.results))
+        drafts = [f for f in dict.fromkeys(files) if f not in final]
+        if drafts:
+            parts.append("**Drafts and working files**\n\n" + "\n".join(link(f) for f in drafts))
     elif run.workspace:
         parts.append(f"## Files\n\nChanges are on branch `{run.workspace['branch']}` of `{run.repo}`, waiting for your review.")
     if totals:

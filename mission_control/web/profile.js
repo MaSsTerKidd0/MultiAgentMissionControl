@@ -100,7 +100,7 @@ function settingsHTML() {
         <button class="btn small ghost" data-pf="open-private">Open that folder</button></div>
       <p class="pf-note">You don't need any: each agent uses its own sign-in. To use a key instead, put it in this file, which stays on your PC. <code>.env.example</code> shows how.</p>
     </section>
-    <p class="pf-note">Mission Control ${esc(S.profile.settings.version)}</p>`;
+    <section class="pf-card" id="pfUpdate">${updateCardHTML()}</section>`;
 }
 
 /* ================= Connections ================= */

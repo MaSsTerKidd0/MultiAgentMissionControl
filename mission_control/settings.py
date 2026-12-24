@@ -65,6 +65,20 @@ def switch_skills(ids, on):
         _save(data)
 
 
+def set_auto_update_check(on):
+    with _lock:
+        data = load()
+        data["autoUpdateCheck"] = bool(on)
+        _save(data)
+
+
+def set_seen_version(version):
+    with _lock:
+        data = load()
+        data["seenVersion"] = version
+        _save(data)
+
+
 def save_skill_paths(paths):
     with _lock:
         data = load()

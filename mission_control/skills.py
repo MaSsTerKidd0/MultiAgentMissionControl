@@ -79,8 +79,11 @@ def _sources(vault, project_paths):
     versions = {}
     for folder in (HOME / ".codex" / "plugins" / "cache").glob("*/*/*"):
         key = folder.parent
-        if folder.is_dir() and (key not in versions or folder.stat().st_mtime > versions[key].stat().st_mtime):
-            versions[key] = folder
+        try:
+            if folder.is_dir() and (key not in versions or folder.stat().st_mtime > versions[key].stat().st_mtime):
+                versions[key] = folder
+        except OSError:
+            continue  # a folder link Windows doesn't let us follow
     for plugin, folder in versions.items():
         for path in folder.glob("skills/*/SKILL.md"):
             yield "apps", f"Codex · {plugin.name}", False, path

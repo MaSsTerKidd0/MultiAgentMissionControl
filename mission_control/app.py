@@ -12,7 +12,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from . import __version__, paths
+from . import __version__, paths, update
 from .env import load_env
 from .server import CODE_VERSION, make_server
 
@@ -81,8 +81,15 @@ def open_window(url):
     profile = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "MissionControl" / "window"
     profile.mkdir(parents=True, exist_ok=True)
     return subprocess.Popen([edge, f"--app={url}", f"--user-data-dir={profile}", "--window-size=1440,920",
-                             "--no-first-run", "--no-default-browser-check", "--disable-features=Translate"],
+                             "--no-first-run", "--no-default-browser-check", "--disable-features=Translate"], cwd=str(profile),
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def _leave(server):
+    """Close for an update: the installer waits until this process is gone."""
+    server.shutdown()
+    sys.stdout.flush()
+    os._exit(0)
 
 
 def main():
@@ -91,7 +98,12 @@ def main():
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--server-only", action="store_true", help="serve without opening a window or auto-exit")
     parser.add_argument("--version", action="version", version=f"Mission Control {__version__}")
+    parser.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)  # the installer starts us with this
     args = parser.parse_args()
+    updated = ""
+    if args.after_update:
+        before, updated = update.take_restart()
+        args = parser.parse_args([*before, "--after-update"])
     mark = paths.hold_running_mark()  # noqa: F841 - held until the process ends
     paths.clean_child_environment()
     paths.prepare(Path(args.vault))
@@ -111,19 +123,27 @@ def main():
         sys.stdout = sys.stderr = log
 
     server, app = make_server(args.vault, args.port)
+    app.updater.result = updated
+    app.updater.restart_args = ["--vault", args.vault, "--port", str(args.port), *(["--server-only"] if args.server_only else [])]
+    app.updater.watch()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(time.strftime("%Y-%m-%d %H:%M:%S"), "Mission Control listening on", url, flush=True)
     if args.server_only:
         try:
-            while True:
-                time.sleep(3600)
+            app.quit.wait()
         except KeyboardInterrupt:
             return
+        return _leave(server)
 
-    window = open_window(url)
+    window = None
+    if args.after_update:  # the window from before the update is usually still open and connects again by itself
+        app.quit.wait(12)
+    if not app.last_seen:
+        window = open_window(url)
     app.last_seen = time.time() + 30  # grace period while the window loads
     while True:
-        time.sleep(2)
+        if app.quit.wait(2):
+            return _leave(server)
         window_closed = window is None or window.poll() is not None
         idle = time.time() - app.last_seen > IDLE_EXIT_SECONDS
         if idle and (window_closed or window is None) and not app.busy:

@@ -310,6 +310,7 @@ function renderPhotos() {
 }
 
 async function addFiles(fileList) {
+  if (document.activeElement?.id === "talkInput") return addTalkPictures(fileList);  // pasted into the message to the boss
   const files = [...fileList];
   for (const file of files) {
     if (!file.type.startsWith("image/")) { toast(`${file.name || "That file"} is not an image`, "error"); continue; }
@@ -535,6 +536,7 @@ function renderRun() {
   renderAgentStatus();
   renderSynthesis();
   if (typeof renderTeam === "function") renderTeam();
+  if (typeof renderUpdateButton === "function") renderUpdateButton();
 }
 
 /* ---------------- live events ---------------- */
@@ -564,6 +566,8 @@ function handleEvent(ev) {
     }
   } else if (ev.type === "image") {
     onImageEvent(ev.job);
+  } else if (ev.type === "update") {
+    if (typeof applyUpdate === "function") applyUpdate(ev.update);
   } else if (ev.type === "skills") {
     if ($("#view-skills").classList.contains("active")) loadSkills();
   } else if (ev.type === "tasks") {
@@ -596,7 +600,10 @@ function connectEvents() {
   let dropped = false;
   es.onmessage = (e) => { try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); } };
   es.onerror = () => { dropped = true; };
-  es.onopen = () => { if (dropped) { dropped = false; loadState(); } };
+  es.onopen = () => {
+    if (dropped) { dropped = false; loadState(); }
+    if (typeof loadUpdate === "function") loadUpdate();  // news from before we were listening
+  };
 }
 
 async function loadState() {
@@ -895,7 +902,8 @@ async function openMission(file) {
   try {
     const m = await api(`/api/missions/${encodeURIComponent(file)}`);
     $("#historyReader").innerHTML = `<div class="reader-bar"><button class="btn small ghost" data-copy-mission>${ICON.copy}Copy markdown</button>
-      <button class="btn small" data-obsidian="Missions/${esc(m.file)}">${ICON.ext}Open in Obsidian</button></div>${md(m.body)}`;
+      <button class="btn small" data-obsidian="Missions/${esc(m.file)}">${ICON.ext}Open in Obsidian</button>
+      ${S.missions.find((x) => x.file === file)?.talk ? `<button class="btn small primary" data-talk-mission="${esc(file)}">Talk to the boss</button>` : ""}</div>${md(m.body)}`;
     $("#historyReader").dataset.raw = m.body;
   } catch (e) { toast(e.message, "error"); }
 }

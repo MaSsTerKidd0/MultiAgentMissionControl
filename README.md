@@ -10,6 +10,9 @@ Obsidian vault.
   mission from where the last one left off, with the project's brief, repository and agents.
 - **Boss missions** — pick one model as the boss. It plans the mission, hands jobs to the other agents and Nano Banana
   (with the connectors, web access and skills you allow), checks their work, and reports back.
+- **Talk to the boss** — write to it while the team works, after the mission, or days later from History. It answers or gives
+  the team new jobs that build on the existing files.
+- **Results** — finished files, what was created or changed, and the steps made in a connected app, opened in tabs at the side.
 - **Missions** — each agent works the same goal from its own angle; an optional synthesizer merges the answers.
 - **Build missions** — each agent edits its own Git worktree (`mc/<run>-<agent>` branch). You compare the diffs,
   then merge, open a pull request, or discard. Agents never commit, push or merge.
@@ -21,6 +24,7 @@ Obsidian vault.
   connector status, and custom models per agent.
 - **Skills** — every SKILL.md on the PC in one searchable list, whichever agent or project it was made for. For each job the
   worker sees a short list of fitting skills and opens only what it needs.
+- **Updates** — the installed app tells you about a new version and updates itself when you click.
 - **Usage** — tokens and cost per mission, plus each plan's 5-hour and weekly limits.
 
 ## Install

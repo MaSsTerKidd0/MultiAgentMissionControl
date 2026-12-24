@@ -41,9 +41,14 @@ def tracked():
 
 
 def stage(files):
+    """Copy the tracked files. Stops when app files are not tracked yet: they would silently be missing."""
+    missing = [p.relative_to(ROOT).as_posix() for p in (ROOT / "mission_control").rglob("*")
+               if p.is_file() and "__pycache__" not in p.parts and p.relative_to(ROOT).as_posix() not in files]
+    if missing:
+        raise SystemExit("Git doesn't track these app files yet. Add them first:\n  " + "\n  ".join(missing))
     source, starter = WORK / "source", WORK / "starter"
     for name in files:
-        if name.startswith("mission_control/") or name in ("mission_photos.py", "Mission Control.pyw", ".env.example", "GUIDE.md", "LICENSE"):
+        if name.startswith(("mission_control/", "docs/releases/")) or name in ("mission_photos.py", "Mission Control.pyw", ".env.example", "GUIDE.md", "LICENSE"):
             target = source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
@@ -63,10 +68,12 @@ def build_app(source, starter, number):
                     f"'040904B0', [{text('ProductName', APP)}, {text('FileDescription', APP)}, {text('FileVersion', number)}, "
                     f"{text('ProductVersion', number)}, {text('OriginalFilename', APP + '.exe')}])]), "
                     "VarFileInfo([VarStruct('Translation', [1033, 1200])])])", encoding="utf-8")
+    if not (source / "docs" / "releases" / f"v{number}.md").is_file():
+        raise SystemExit(f"Write the release notes first: docs/releases/v{number}.md")
     data = [(source / "mission_control" / "web", "mission_control/web"), (starter, "starter"), (source / ".env.example", "."),
-            (source / "GUIDE.md", "."), (source / "LICENSE", ".")]
+            (source / "GUIDE.md", "."), (source / "LICENSE", "."), (source / "docs" / "releases", "docs/releases")]
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir", "--log-level", "WARN",
-               "--name", APP, "--icon", str(source / "mission_control/web/icon.ico"), "--version-file", str(info),
+               "--name", APP, "--contents-directory", f"app-{number}", "--icon", str(source / "mission_control/web/icon.ico"), "--version-file", str(info),
                "--paths", str(source), "--distpath", str(DIST), "--workpath", str(WORK / "pyinstaller"), "--specpath", str(WORK)]
     for path, place in data:
         command += ["--add-data", f"{path}{os.pathsep}{place}"]

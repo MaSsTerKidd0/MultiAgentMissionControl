@@ -3,7 +3,7 @@
    Loaded after app.js and features.js. */
 
 const IMG_FILE = /\.(png|jpe?g|webp|gif)$/i;
-const PHASES = { planning: "Making the plan", approval: "Waiting for your OK", working: "Team at work",
+const PHASES = { talking: "Reading your message", planning: "Making the plan", approval: "Waiting for your OK", working: "Team at work",
   reviewing: "Checking the work", saving: "Saving", finished: "Finished" };
 
 Object.assign(S, {
@@ -11,6 +11,7 @@ Object.assign(S, {
   team: { boss: { agent: "claude", model: "", effort: "" }, members: {}, connectors: {}, web: true, approve: true,
     minutes: 20, budget: "", rounds: 3, helpers: 1, ...store.get("team", {}) },
   teamInfo: null,
+  talkPics: [],
 });
 const saveTeam = () => { store.set("team", S.team); renderTeamPill(); };
 const workerInfo = (id) => id === "images"
@@ -184,23 +185,86 @@ const fileUrl = (path) => vaultImg(`${S.run.folder}/${path}`);
 function bossCardHTML(run) {
   const a = workerInfo(run.boss.agent);
   const model = run.boss.model ? a.models?.find((m) => m.id === run.boss.model)?.label || run.boss.model : "default model";
-  const live = runActive() && ["planning", "reviewing"].includes(run.phase);
+  const thinking = { planning: "Reading the mission and splitting it into jobs…", reviewing: "Looking at what the team delivered…", talking: "Reading your message…" }[run.phase];
+  const live = runActive() && thinking;
   const last = run.boss.activity[run.boss.activity.length - 1];
   return `
     <article class="tr-boss" style="--agent:${a.color}">
       <header><span class="avatar">${esc(a.name[0])}</span>
         <div class="lane-title"><b>${esc(a.name)} is the boss</b><small>${esc(model)}</small></div>
         <span class="spacer"></span><span data-boss-usage>${usageHTML(run.boss.usage)}</span></header>
-      ${live ? `<div class="tr-live"><span class="spinner"></span><span>${run.phase === "planning" ? "Reading the mission and splitting it into jobs…" : "Looking at what the team delivered…"}</span><small class="muted" data-boss-activity>${esc(last || "")}</small></div>` : ""}
-      ${run.summary && !run.answer ? `<p class="tr-summary">${esc(run.summary)}</p>` : ""}
+      ${live ? `<div class="tr-live"><span class="spinner"></span><span>${thinking}</span><small class="muted" data-boss-activity>${esc(last || "")}</small></div>` : ""}
+      ${run.summary && !run.chat.length ? `<p class="tr-summary">${esc(run.summary)}</p>` : ""}
+      ${chatHTML(run)}
+      ${run.summary && run.chat.length && run.phase === "approval" && runActive() ? `<p class="tr-summary">${esc(run.summary)}</p>` : ""}
       ${run.notes.length ? `<details class="tr-notes" ${run.phase === "approval" ? "open" : ""}><summary>Mission Control changed ${run.notes.length} thing${run.notes.length === 1 ? "" : "s"} in the plan</summary><ul>${run.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}
       ${run.phase === "approval" && runActive() ? `
         <div class="tr-approve"><textarea id="planChange" rows="2" aria-label="What should change in the plan" placeholder="Want something different? Write it here and press Change the plan."></textarea>
           <div><button class="btn ghost" data-team-decide="change">Change the plan</button><button class="btn primary" data-team-decide="go">Start the team</button></div></div>` : ""}
       ${run.error ? `<p class="tr-error">${esc(run.error)}</p>` : ""}
-      ${run.answer ? `<div class="md output tr-answer">${md(run.answer)}</div>` : ""}
       ${run.branch && !runActive() ? `<div class="wt">${BRANCH_ICON}<span>${run.changes ? `${run.changes} changed file${run.changes === 1 ? "" : "s"} on` : "Nothing changed on"} <code>${esc(run.branch)}</code></span><span class="spacer"></span><button class="btn small ghost" data-team-git>Review in Git</button></div>` : ""}
+      ${resultsHTML(run)}
+      ${talkHTML(run)}
     </article>`;
+}
+
+/* the conversation: the newest answer is open, older ones are folded */
+function chatHTML(run) {
+  const latest = run.chat.map((m) => m.who).lastIndexOf("boss");
+  return run.chat.length ? `<div class="tr-chat">${run.chat.map((m, i) => m.who === "user"
+    ? `<div class="tr-said"><p>${esc(m.text)}</p>${m.pictures ? `<small>${m.pictures} picture${m.pictures === 1 ? "" : "s"}</small>` : ""}${m.read ? "" : `<small>The boss reads this at the next check</small>`}</div>`
+    : i === latest || m.text.length < 280 ? `<div class="md output tr-answer">${md(m.text)}</div>`
+    : `<details class="tr-older"><summary>${esc(m.text.replace(/[#*_`>]/g, "").trim().split("\n")[0].slice(0, 110))}</summary><div class="md output tr-answer">${md(m.text)}</div></details>`).join("")}</div>` : "";
+}
+
+function talkHTML(run) {
+  if (run.phase === "approval" && runActive()) return "";  // the plan has its own box
+  const busy = run.state === "saving";
+  return `<form class="tr-talk" id="talkForm">
+    <div class="tr-talk-pics" id="talkPics">${talkPicsHTML()}</div>
+    <textarea id="talkInput" rows="1" maxlength="6000" aria-label="Message to the boss" placeholder="${runActive() ? "Tell the boss something while the team works…" : "Ask the boss, or say what to change…"}"></textarea>
+    <button type="button" class="icon-btn" data-talk-attach title="Add a picture" aria-label="Add a picture"><svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6L15.5 6"/></svg></button>
+    <button class="btn primary" ${busy ? "disabled" : ""}>Send</button></form>`;
+}
+
+const talkPicsHTML = () => S.talkPics.map((p) => `<span class="tr-talk-pic"><img src="${p.url}" alt="${esc(p.name)}"><button type="button" data-talk-drop="${p.key}" aria-label="Remove ${esc(p.name)}">${ICON.x}</button></span>`).join("");
+
+async function addTalkPictures(files) {
+  for (const file of [...files]) {
+    if (!file.type.startsWith("image/")) { toast(`${file.name || "That file"} is not an image`, "error"); continue; }
+    const pic = { key: Math.random().toString(36).slice(2), name: file.name || "picture.png", url: URL.createObjectURL(file), id: null };
+    S.talkPics.push(pic);
+    $("#talkPics").innerHTML = talkPicsHTML();
+    try { pic.id = (await api("/api/photos", { body: file, headers: { "X-Filename": encodeURIComponent(pic.name), "Content-Type": "application/octet-stream" } })).id; }
+    catch (e) { toast(e.message, "error"); S.talkPics = S.talkPics.filter((x) => x !== pic); if ($("#talkPics")) $("#talkPics").innerHTML = talkPicsHTML(); }
+  }
+}
+
+async function sendTalk() {
+  const input = $("#talkInput"), text = input.value.trim();
+  if (!text && !S.talkPics.length) { input.focus(); return; }
+  if (S.talkPics.some((p) => !p.id)) { toast("The picture is still uploading — one moment"); return; }
+  const button = $("#talkForm .btn");
+  button.disabled = true;
+  try {
+    const snap = await api("/api/team/say", { body: { run: S.run.id, text, photos: S.talkPics.map((p) => p.id) } });
+    S.talkPics = [];
+    const now = $("#talkInput");  // the live update may have redrawn the box while the message was on its way
+    if (now?.value.trim() === text) now.value = "";
+    if ($("#talkPics")) $("#talkPics").innerHTML = "";
+    S.run = snap;
+    renderRun();
+  } catch (e) { toast(e.message, "error"); button.disabled = false; }
+}
+
+async function talkAgain(file) {
+  try {
+    S.run = await api("/api/team/open", { body: { file } });
+    applyMissionMode("boss");
+    setView("mission");
+    renderRun();
+    $("#talkInput")?.focus();
+  } catch (e) { toast(e.message, "error"); }
 }
 
 function jobCardHTML(j) {
@@ -208,7 +272,7 @@ function jobCardHTML(j) {
   const live = j.status === "Running";
   const model = j.model ? w.models?.find((m) => m.id === j.model)?.label || j.model : "";
   const title = (id) => S.run.jobs.find((x) => x.id === id)?.title || id;
-  const planned = S.run.phase === "approval" || S.run.phase === "planning";
+  const planned = (S.run.phase === "approval" || S.run.phase === "planning") && !j.started && !j.ended;
   const waits = { Queued: "Waiting", Waiting: "Helpers at work" };
   const opened = j.activity.join("\n");  // a running worker's choice shows as soon as it opens the skill
   const chips = planned ? j.suggested : [...new Set([...j.skills, ...j.offered.filter((s) => new RegExp(`\\.mc-skills[\\\\/]+${s.replace(/[^\w.-]+/g, "-").replace(/\./g, "\\.")}[\\\\/]`, "i").test(opened))])];
@@ -225,8 +289,8 @@ function jobCardHTML(j) {
         ${chips.map((s) => `<span class="chip plain" title="${planned ? "Skill the boss suggests; the worker decides" : "Skill this worker chose"}">${esc(s)}</span>`).join("")}
         ${j.depends_on.length ? `<small class="muted">after ${esc(j.depends_on.map(title).join(", "))}</small>` : ""}</div>` : ""}
       ${planned ? `<div class="tr-brief">${md(j.brief)}</div>` : `<details class="tr-more"><summary>What the boss asked for</summary><div class="tr-brief">${md(j.brief)}</div></details>`}
-      ${pics.length && S.run.folder ? `<div class="tr-pics">${pics.map((f) => `<button data-team-pic="${esc(f)}" title="${esc(f)}"><img src="${esc(fileUrl(f))}" alt="${esc(f.split("/").pop())}" loading="lazy"></button>`).join("")}</div>` : ""}
-      ${other.length ? `<ul class="tr-files">${other.slice(0, 8).map((f) => `<li><code>${esc(f)}</code></li>`).join("")}${other.length > 8 ? `<li class="muted">and ${other.length - 8} more</li>` : ""}</ul>` : ""}
+      ${pics.length && S.run.folder ? `<div class="tr-pics">${pics.map((f) => `<button data-view-file="${esc(f)}" title="${esc(f)}"><img src="${esc(fileUrl(f))}" alt="${esc(f.split("/").pop())}" loading="lazy"></button>`).join("")}</div>` : ""}
+      ${other.length ? `<ul class="tr-files">${other.slice(0, 8).map((f) => `<li><button class="link" data-view-file="${esc(f)}">${esc(f)}</button></li>`).join("")}${other.length > 8 ? `<li class="muted">and ${other.length - 8} more</li>` : ""}</ul>` : ""}
       ${j.output || live ? `<div class="tr-out md output" data-job-out>${j.output ? md(j.output) : `<span class="muted">Working…</span>`}</div>` : ""}
       ${j.activity.length ? `<details class="activity" data-activity="job-${esc(j.id)}"><summary>${ICON.pulse}<span>${j.activity.length} events · ${esc(last)}</span></summary><pre>${esc(j.activity.join("\n"))}</pre></details>` : ""}
     </article>`;
@@ -244,13 +308,28 @@ function renderTeam() {
   }
   const open = new Set($$("#teamRun .activity[open]").map((d) => d.dataset.activity));
   const draft = $("#planChange")?.value || "";
+  const said = $("#talkInput"), talk = said && { text: said.value, focus: document.activeElement === said, at: said.selectionStart };
+  const older = $$("#teamRun .tr-older").map((d) => d.open);
   const rounds = [...new Set(run.jobs.map((j) => j.round))].reverse();  // newest work on top
   box.innerHTML = bossCardHTML(run) + rounds.map((r) => `
     ${rounds.length > 1 ? `<div class="section-title">Round ${r}</div>` : ""}
     <div class="tr-jobs">${run.jobs.filter((j) => j.round === r).map(jobCardHTML).join("")}</div>`).join("");
   open.forEach((id) => { const d = $(`#teamRun .activity[data-activity="${CSS.escape(id)}"]`); if (d) d.open = true; });
   if (draft && $("#planChange")) $("#planChange").value = draft;
+  $$("#teamRun .tr-older").forEach((d, i) => { d.open = !!older[i]; });
+  if (talk && $("#talkInput")) {  // the screen refreshes while you write
+    $("#talkInput").value = talk.text;
+    if (talk.focus) { $("#talkInput").focus(); $("#talkInput").setSelectionRange(talk.at, talk.at); }
+    growTalk();
+  }
+  if (S.viewer.run !== run.id && S.viewer.tabs.length) { S.viewer.tabs = []; renderViewer(); }
   $$("#teamRun [data-job-out]").forEach((el) => { if (el.closest(".is-running")) el.scrollTop = el.scrollHeight; });
+}
+
+function growTalk() {
+  const t = $("#talkInput");
+  t.style.height = "auto";
+  t.style.height = `${Math.min(t.scrollHeight + 2, 200)}px`;
 }
 
 function renderTeamRunbar() {
@@ -311,7 +390,18 @@ function onTeamEvent(ev) {
   $("#modal").addEventListener("click", (e) => {
     if (e.target.closest("[data-tm-skills]")) { closeModal(); return setView("skills"); }
   });
+  const pick = Object.assign(document.createElement("input"), { type: "file", accept: "image/*", multiple: true });
+  pick.addEventListener("change", () => { addTalkPictures(pick.files); pick.value = ""; });
+  $("#teamRun").addEventListener("submit", (e) => { e.preventDefault(); sendTalk(); });
+  $("#teamRun").addEventListener("input", (e) => { if (e.target.id === "talkInput") growTalk(); });
+  $("#teamRun").addEventListener("keydown", (e) => {
+    if (e.target.id === "talkInput" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopPropagation(); sendTalk(); }
+  });
+  $("#historyReader").addEventListener("click", (e) => { const b = e.target.closest("[data-talk-mission]"); if (b) talkAgain(b.dataset.talkMission); });
   $("#teamRun").addEventListener("click", async (e) => {
+    if (e.target.closest("[data-talk-attach]")) return pick.click();
+    const drop = e.target.closest("[data-talk-drop]");
+    if (drop) { S.talkPics = S.talkPics.filter((p) => p.key !== drop.dataset.talkDrop); $("#talkPics").innerHTML = talkPicsHTML(); return; }
     const decide = e.target.closest("[data-team-decide]");
     if (decide) {
       const text = $("#planChange").value.trim();
@@ -321,8 +411,6 @@ function onTeamEvent(ev) {
       catch (err) { toast(err.message, "error"); decide.disabled = false; }
       return;
     }
-    const pic = e.target.closest("[data-team-pic]");
-    if (pic) return openModal(`<img class="lightbox" src="${esc(fileUrl(pic.dataset.teamPic))}" alt="" data-close>`);
     if (e.target.closest("[data-team-git]")) { S.git.tab = "branches"; setView("git"); selectRepo(S.run.repo); }
   });
   $("#teamFolderBtn").addEventListener("click", () =>

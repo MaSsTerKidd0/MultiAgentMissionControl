@@ -829,3 +829,80 @@ button.link:hover { color: var(--accent); text-decoration: underline; }
 .sk-path { margin: 6px 0 12px; } .sk-path code { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
 .sk-none { padding: 24px 12px; color: var(--muted); }
 @media (max-width: 900px) { .sk-layout { grid-template-columns: 1fr; grid-template-rows: minmax(260px, 1fr) minmax(220px, 1fr); } }
+.tr-chat { display: flex; flex-direction: column; gap: 12px; }
+.tr-said { align-self: flex-end; max-width: min(70ch, 85%); padding: 8px 12px; border-radius: 12px; background: var(--accent-soft); font-size: 13.5px; }
+.tr-said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tr-said small { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+.tr-older summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.tr-talk { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 12px; }
+.tr-talk textarea { flex: 1; min-width: 200px; min-height: 38px; resize: none; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--surface-2); color: var(--text); font: inherit; font-size: 13.5px; line-height: 1.45; }
+.tr-talk .icon-btn, .tr-talk .btn { height: 38px; }
+.tr-talk-pics { flex-basis: 100%; display: flex; gap: 8px; flex-wrap: wrap; }
+.tr-talk-pics:empty { display: none; }
+.tr-talk-pic { position: relative; }
+.tr-talk-pic img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; display: block; border: 1px solid var(--line-2); }
+.tr-talk-pic button { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line-2); background: var(--surface-3); color: var(--text); padding: 0; }
+.tr-talk-pic button svg { width: 10px; height: 10px; }
+
+/* ================= Updates ================= */
+.side-update { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 9px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 600; text-align: left; }
+.side-update[hidden] { display: none; }
+.side-update:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.side-collapsed .side-update { width: 40px; height: 40px; padding: 0; justify-content: center; margin-bottom: 6px; }
+.side-collapsed .side-update span { display: none; }
+.up-notes { max-height: 46vh; overflow: auto; background: var(--surface-2); border-radius: 12px; padding: 4px 16px; font-size: 13px; }
+.up-state { display: flex; align-items: center; gap: 10px; margin: 14px 0 8px; font-size: 13px; }
+.up-cover { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: var(--bg); text-align: center; }
+.up-cover h2 { margin: 14px 0 6px; font-size: 20px; }
+.up-cover p { margin: 0; color: var(--muted); max-width: 46ch; }
+.wn header { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+.wn header img { width: 44px; height: 44px; border-radius: 12px; }
+.wn header h2 { margin: 0 0 2px; font-size: 20px; }
+.wn header p { margin: 0; color: var(--muted); font-size: 13px; }
+.wn-body { max-height: 56vh; overflow: auto; padding-right: 8px; font-size: 13.5px; }
+.wn-body .md { max-width: 78ch; }
+.wn-body .md h2 { font-size: 15px; margin: 18px 0 6px; }
+.wn-body .md li { margin: 6px 0; }
+.wn-version { margin: 22px 0 4px; font-size: 16px; }
+.wn-older { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 12px; }
+.wn-older summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+
+/* ================= Results and the side pane ================= */
+.rs { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 14px; }
+.rs h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.rs-pics { display: flex; flex-wrap: wrap; gap: 12px; }
+.rs-pics button { width: 190px; padding: 0; border: 1px solid var(--line-2); border-radius: 12px; overflow: hidden; background: var(--surface-2); color: var(--muted); text-align: left; }
+.rs-pics button:hover, .rs-pics button:focus-visible { border-color: var(--accent); }
+.rs-pics img { display: block; width: 100%; height: 140px; object-fit: cover; }
+.rs-pics span { display: block; padding: 8px 10px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.rs-list button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 9px; background: var(--surface-2); color: var(--text); text-align: left; }
+.rs-list button:hover { background: var(--surface-3); }
+.rs-list svg { color: var(--muted); }
+.rs-name { flex: 1; min-width: 0; } .rs-name b { display: block; font-size: 13px; font-weight: 550; overflow-wrap: anywhere; } .rs-name small { color: var(--muted); font-size: 12px; }
+.rs-count { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; } .rs-count b { font-weight: 600; } .plus { color: var(--ok); } .minus { color: var(--bad); }
+.tr-files .link { color: var(--accent); font: 12px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; text-align: left; }
+:root { --viewer: min(46vw, 760px); }
+main.with-viewer #view-mission { width: calc(100% - var(--viewer)); }
+.viewer { position: absolute; top: 0; right: 0; bottom: 0; width: var(--viewer); display: none; flex-direction: column; background: var(--surface); border-left: 1px solid var(--line-2); }
+#view-mission.active ~ .viewer:not([hidden]) { display: flex; }
+.vw-grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 2; touch-action: none; }
+.vw-grip:hover, .vw-grip:focus-visible { background: var(--accent-soft); outline: none; }
+.vw-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--side); }
+.vw-tabs { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.vw-tab { display: flex; align-items: center; flex: none; max-width: 220px; border-radius: 8px; border: 1px solid transparent; color: var(--muted); }
+.vw-tab.on { background: var(--surface-3); border-color: var(--line-2); color: var(--text); }
+.vw-tab button { border: 0; background: none; color: inherit; padding: 6px 4px 6px 10px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vw-tab button:last-child { flex: none; padding: 6px 8px 6px 4px; display: grid; place-items: center; } .vw-tab button:last-child svg { width: 11px; height: 11px; }
+.vw-tab button:hover { color: var(--text); }
+.vw-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.vw-head { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-start; justify-content: space-between; padding: 14px 18px 10px; }
+.vw-head > div:first-child { min-width: 0; } .vw-head h2 { margin: 0 0 3px; font-size: 16px; overflow-wrap: anywhere; } .vw-head p { margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; } .vw-head code { font-size: 11.5px; }
+.vw-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.vw-scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 18px 24px; }
+.vw-note { margin: 0 0 10px; font-size: 12px; color: var(--muted); } .vw-read { max-width: 78ch; font-size: 14px; }
+.vw-code { font: 12px/1.55 ui-monospace, "Cascadia Code", Consolas, monospace; counter-reset: line; min-width: max-content; }
+.vw-code div { white-space: pre; padding-left: 52px; position: relative; } .vw-code div::before { counter-increment: line; content: counter(line); position: absolute; left: 0; width: 38px; text-align: right; color: var(--faint); user-select: none; }
+.vw-picture { display: grid; place-items: center; min-height: 60%; } .vw-picture img { max-width: 100%; border-radius: 10px; }
+.vw-job { margin: 16px 0 6px; font-size: 13px; } .vw-steps { margin: 0; padding-left: 26px; font-size: 13px; } .vw-steps li { margin: 8px 0; } .vw-steps b { font-weight: 550; } .vw-steps code { display: block; margin-top: 3px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 1100px) { main.with-viewer #view-mission { width: 100%; } .viewer { width: 100%; } .vw-grip { display: none; } }

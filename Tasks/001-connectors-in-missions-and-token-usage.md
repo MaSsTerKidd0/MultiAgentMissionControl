@@ -1,9 +1,8 @@
 ---
-status: review
+status: done
 owner: claude
 reviewer: unassigned
 ---
-
 # Connectors in missions and token usage
 
 ## Goal

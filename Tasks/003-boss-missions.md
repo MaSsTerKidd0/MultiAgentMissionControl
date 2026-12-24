@@ -1,9 +1,8 @@
 ---
-status: review
+status: done
 owner: claude
 reviewer: user
 ---
-
 # Boss missions
 
 ## Goal

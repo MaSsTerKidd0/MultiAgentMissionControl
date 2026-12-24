@@ -1,9 +1,8 @@
 ---
-status: review
+status: done
 owner: claude
 reviewer: user
 ---
-
 # Release 0.0.1
 
 ## Goal

@@ -1,9 +1,8 @@
 ---
-status: review
+status: done
 owner: claude
 reviewer: user
 ---
-
 # Skills tab and helpers
 
 ## Goal

@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 from mission_photos import load_photo_bytes
 
-from . import __version__, connectors, core, gitops, images, paths, projects, quota, settings, skills, team, vault as notes
+from . import __version__, connectors, core, gitops, images, paths, projects, quota, results, settings, skills, team, update, vault as notes, whatsnew
 
 WEB = Path(__file__).resolve().parent / "web"
 
@@ -75,7 +75,10 @@ class App:
         self.image_job = None
         self.agents = []
         self.last_seen = 0.0
+        self.quit = threading.Event()  # set to close the app for an update
+        self.updater = update.Updater(self.broker.publish, lambda: self.busy, self.quit.set)
         threading.Thread(target=self.refresh_agents, daemon=True).start()
+        whatsnew.start()  # before the scan below saves settings
         skills.rescan(self.vault, lambda: self.broker.publish({"type": "skills"}))
 
     def refresh_agents(self, refresh=False):
@@ -90,7 +93,7 @@ class App:
 
     @property
     def mission_busy(self):
-        return bool(self.run and self.run.state in ("running", "saving"))
+        return self.updater.step == "installing" or bool(self.run and self.run.state in ("running", "saving"))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -339,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
             def on_finish(run, task_finish=task_finish):
                 if task_finish:
                     task_finish(run)
-                line = f"{time.strftime('%Y-%m-%d %H:%M')} · {run.mission.splitlines()[0][:90]} · {run.outcome_line()}"
+                line = f"{time.strftime('%Y-%m-%d %H:%M')} · {getattr(run, 'log_title', run.mission.splitlines()[0])[:90]} · {run.outcome_line()}"
                 if run.report:
                     line += f" · [[Missions/{Path(run.report).stem}]]"
                 projects.log_run(app.vault, project["file"], line, run.report)
@@ -348,6 +351,29 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_run(self, query):
         self.send_json(self.start_run(self.body_json()).snapshot())
+
+    # ---------- updates ----------
+    def api_whatsnew(self, query):
+        self.send_json(whatsnew.status())
+
+    def api_whatsnew_seen(self, query):
+        settings.set_seen_version(__version__)
+        self.send_json({"ok": True})
+
+    def api_update(self, query):
+        self.send_json(self.app.updater.status())
+
+    def api_update_check(self, query):
+        self.app.updater.check()
+        self.send_json(self.app.updater.status())
+
+    def api_update_auto(self, query):
+        settings.set_auto_update_check(self.body_json().get("on"))
+        self.send_json(self.app.updater.status())
+
+    def api_update_install(self, query):
+        self.app.updater.install()
+        self.send_json(self.app.updater.status())
 
     # ---------- skills ----------
     def api_skills(self, query):
@@ -398,6 +424,48 @@ class Handler(BaseHTTPRequestHandler):
                                notes.read_memory(app.vault), context or "", app.agents or app.refresh_agents(),
                                repo=repo, project=project, on_finish=on_finish)
         app.run.start()
+        self.send_json(app.run.snapshot())
+
+    def api_team_say(self, query):
+        run, data = self.app.run, self.body_json()
+        if not isinstance(run, team.TeamRun) or run.id != data.get("run"):
+            raise ValueError("Open the mission again from History to go on with it.")
+        run.say(str(data.get("text") or ""), [self.app.photos[i] for i in data.get("photos") or [] if i in self.app.photos])
+        self.send_json(run.snapshot())
+
+    def _team_run(self, run_id):
+        run = self.app.run
+        if not isinstance(run, team.TeamRun) or run.id != run_id:
+            raise ValueError("Open the mission again from History to see its files.")
+        return run
+
+    def api_team_file(self, query):
+        self.send_json(results.read(self._team_run((query.get("run") or [""])[0]), (query.get("file") or [""])[0]))
+
+    def api_team_file_open(self, query):
+        data = self.body_json()
+        results.open_file(self._team_run(data.get("run")), data.get("file"), bool(data.get("show")))
+        self.send_json({"ok": True})
+
+    def api_team_open(self, query):
+        """Bring a finished boss mission back, to go on talking with its boss."""
+        app, file = self.app, str(self.body_json().get("file") or "")
+        notes.inside(app.vault, Path("Missions") / file)
+        if not (isinstance(app.run, team.TeamRun) and app.run.report == file):
+            if app.mission_busy:
+                raise ValueError("Another mission is running. Wait for it or stop it first.")
+            saved, servers = team.load_state(app.vault, file), []
+            for item in saved["connectors"]:
+                try:
+                    servers += [{**s, "id": item["id"], "agents": item["agents"]} for s in connectors.resolve(app.vault, [item["id"]])]
+                except ValueError:
+                    continue  # no longer set up on this PC
+            gone = saved["project"] and not (app.vault / projects.FOLDER / saved["project"]["file"]).is_file()
+            _, context, on_finish = self.project_context({"project": None if gone or not saved["project"] else saved["project"]["file"]})
+            app.run = team.TeamRun(app.broker, app.vault, saved["mission"], saved["config"], servers, skills.enabled(app.vault), (),
+                                   notes.read_memory(app.vault), context or "", app.agents or app.refresh_agents(),
+                                   on_finish=on_finish).restore(saved)
+            app.run.refresh()
         self.send_json(app.run.snapshot())
 
     def api_team_decide(self, query):
@@ -734,6 +802,12 @@ ROUTES = [
     (r"/api/photos", "POST", "api_photo_add"),
     (r"/api/photos/([\w]+)", "DELETE", "api_photo_delete"),
     (r"/api/run", "POST", "api_run"),
+    (r"/api/whatsnew", "GET", "api_whatsnew"),
+    (r"/api/whatsnew/seen", "POST", "api_whatsnew_seen"),
+    (r"/api/update", "GET", "api_update"),
+    (r"/api/update/check", "POST", "api_update_check"),
+    (r"/api/update/auto", "POST", "api_update_auto"),
+    (r"/api/update/install", "POST", "api_update_install"),
     (r"/api/skills", "GET", "api_skills"),
     (r"/api/skills/text", "GET", "api_skill_text"),
     (r"/api/skills/switch", "POST", "api_skills_switch"),
@@ -741,6 +815,10 @@ ROUTES = [
     (r"/api/team", "GET", "api_team"),
     (r"/api/team/run", "POST", "api_team_run"),
     (r"/api/team/decide", "POST", "api_team_decide"),
+    (r"/api/team/say", "POST", "api_team_say"),
+    (r"/api/team/open", "POST", "api_team_open"),
+    (r"/api/team/file", "GET", "api_team_file"),
+    (r"/api/team/file/open", "POST", "api_team_file_open"),
     (r"/api/prepare", "POST", "api_prepare"),
     (r"/api/stop", "POST", "api_stop"),
     (r"/api/tasks", "GET", "api_tasks"),

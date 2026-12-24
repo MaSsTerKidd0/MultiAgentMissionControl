@@ -135,7 +135,7 @@ class ImageJob:
             self.state = "stopped"
         else:
             self.state = "failed"
-            self.error = reply if status != "Done" else "Antigravity answered but did not produce an image."
+            self.error = reply if status != "Done" else f"No image was made. Antigravity said: {reply.strip()[:500]}"
         self.publish()
 
     def collect(self, paths):

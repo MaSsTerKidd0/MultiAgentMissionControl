@@ -164,6 +164,7 @@ def list_missions(vault, limit=200):
             "agents": [{"name": n.strip(), "status": s.strip()} for n, s in agents],
             "status": meta.get("status", ""), "tokens": int(meta.get("tokens_total") or 0),
             "project": meta.get("project", ""),
+            "talk": (vault / ".mission-control" / "runs" / f"{path.stem}.json").is_file(),
             "cost": float(meta["cost_usd"]) if meta.get("cost_usd") else None,
         })
     return missions

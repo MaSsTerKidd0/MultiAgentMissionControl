@@ -427,7 +427,9 @@ def run_agent(agent_id, executable, mission, options, memory, handoff, stop, pho
                 elif kind == "item.started" and item_type == "command_execution":
                     activity("$ " + str(item.get("command", "")))
                 elif kind == "item.started" and item_type == "mcp_tool_call":
-                    activity(f"Connector · {item.get('server')}.{item.get('tool')}")
+                    given = item.get("arguments")
+                    activity(f"Connector · {item.get('server')}.{item.get('tool')}"
+                             + (" " + (given if isinstance(given, str) else json.dumps(given, ensure_ascii=False))[:160] if given else ""))
                 elif kind == "item.completed" and item_type == "mcp_tool_call":
                     activity(f"Connector {item.get('status')} · {item.get('server')}.{item.get('tool')}"
                              + (f" — {item['error']}" if item.get("error") else ""))

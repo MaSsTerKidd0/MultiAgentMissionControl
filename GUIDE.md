@@ -23,14 +23,14 @@ Which plans include each agent, and how much you can use it, is up to each compa
 
 ## 2. Install
 
-1. Download `MissionControl-Setup-0.0.2.exe` from the [Releases page](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases).
+1. Download `MissionControl-Setup-0.0.3.exe` from the [Releases page](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases).
 2. Run it. It installs for your Windows user only and doesn't ask for administrator rights.
 3. Open **Mission Control** from the Start menu.
 
 **Windows may show "Windows protected your PC".** The installer isn't signed with a paid certificate, so Windows doesn't know it. To check that your file is the original, compare its SHA-256 with the one on the release page:
 
 ```powershell
-Get-FileHash .\MissionControl-Setup-0.0.2.exe
+Get-FileHash .\MissionControl-Setup-0.0.3.exe
 ```
 
 If they match, choose **More info**, then **Run anyway**. If they don't, delete the file.

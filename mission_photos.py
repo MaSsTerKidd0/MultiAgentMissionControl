@@ -61,24 +61,68 @@ def claude_image_prompt(text, photos):
 
 READ_ONLY_COMMANDS = {
     "get-childitem", "gci", "ls", "dir", "get-content", "gc", "cat", "type", "select-string", "sls", "rg",
-    "findstr", "test-path", "get-item", "gi", "resolve-path", "pwd", "get-location", "measure-object",
-    "sort-object", "select-object", "format-list", "format-table", "out-string", "tree", "head", "tail", "wc",
+    "findstr", "test-path", "get-item", "gi", "resolve-path", "pwd", "get-location", "measure-object", "measure",
+    "sort-object", "select-object", "select", "group-object", "format-list", "fl", "format-table", "ft", "out-string",
+    "tree", "head", "tail", "wc", "get-filehash", "split-path", "join-path", "convertfrom-json", "compare-object",
+    "write-output", "echo",
 }
 READ_ONLY_GIT = {"status", "diff", "log", "show", "ls-files", "rev-parse", "blame", "grep", "branch"}
+BLOCK_COMMANDS = {"where-object", "where", "?", "foreach-object", "%"}
+# Options that make a reading tool run a program or write a file.
+UNSAFE_OPTIONS = {"rg": ("--pre", "--hostname-bin"), "git": ("--ou", "--op", "--ex", "-O")}
+# Inside { }: only the current item's properties, literals (masked as \x00) and comparisons. No calls, no commands.
+BLOCK = re.compile(r"""(?:\s|\x00|\$_(?:\.\w+)*|\$(?:true|false|null)\b|!|\d+(?:\.\d+)?(?:kb|mb|gb)?\b
+    |-(?:i|c)?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|and|or|not)\b)*""", re.X | re.I)
+
+
+MAX_REFUSALS = 4  # how often one job may go on after a refused action
+REFUSED_PROMPT = """Mission Control refused this action: {action}
+It was not run and will not be allowed. Don't try it again in another form. {allowed}
+Go on with the job without it, using your file and web tools, and finish with the report you were asked for."""
+COMMANDS_ALLOWED = ("Reading is allowed: plain commands that list, read or search files, such as `Get-ChildItem path` or "
+                    "`Select-String word file`. Commands that change something, own variables and calls in brackets are not.")
 
 
 def is_read_only_command(command):
-    """True for shell commands that only list, read or search files (each part of a pipeline/sequence)."""
-    if not command or any(token in command for token in (">", "<", "`", "$", "{", "(", "\n", "\r")):
+    """True for shell commands that only list, read or search (each part of a pipeline or sequence).
+
+    An allow-list: whatever isn't understood here is refused. Text in quotes is set aside first, so a bracket or `|` in a
+    search word is fine. Quotes with `$` or a backtick stay, since PowerShell runs code in them."""
+    if not command or re.search(r"[\x00-\x08\x0a-\x1f\u2018-\u201f\u2028\u2029\x85]", command):
+        return False  # line breaks, and curly quotes, which PowerShell reads as quotes too
+    quoted = []
+
+    def set_aside(match):
+        quoted.append(match.group(0)[1:-1])
+        return "\x00"
+
+    masked = re.sub(r"'[^']*'|\"[^\"$`]*\"", set_aside, command)
+    masked = re.sub(r"(?<=\s)2>\s*\$null(?=\s|$|[|;])", "", masked)
+    blocks = re.findall(r"\{([^{}]*)\}", masked)
+    if not all(BLOCK.fullmatch(block) for block in blocks):
         return False
-    for part in re.split(r"\|\||&&|[;|]", command):
-        words = part.strip().split()
+    quotes_left = iter(quoted)
+    plain = re.sub(r"\{[^{}]*\}", lambda m: "\x01" + "\x00" * m.group(0).count("\x00"), masked)
+    parts = re.split(r"\|\||&&|[;|]", plain)
+    if any(token in plain for token in "><`$(){}'\"@") or "&" in plain.replace("&&", ""):
+        return False
+    for part in parts:
+        full = re.sub("\x00", lambda m: next(quotes_left), part)  # with the quoted text back in place
+        words, options = part.split(), full.split()
         if not words:
             continue
-        head = words[0].lower().strip("'\"")
-        if head in ("git", "git.exe"):
-            sub = next((w.lower() for w in words[1:] if not w.startswith("-")), "")
-            if sub not in READ_ONLY_GIT or (sub == "branch" and len(words) > 2 and not words[2].startswith("--list")):
+        head = words[0].lower().removesuffix(".exe")
+        if head in BLOCK_COMMANDS:  # `ForEach-Object Delete` would call a method, so only the { } form
+            if not re.fullmatch(r"\S+\s*\x01\x00*\s*", part.strip()):
+                return False
+            continue
+        if "\x01" in part or any(o.startswith(UNSAFE_OPTIONS.get(head, ())) for o in options if head in UNSAFE_OPTIONS):
+            return False
+        if head == "git":
+            rest = [w for w in words[1:] if w != "--no-pager"]
+            if not rest or rest[0].lower() not in READ_ONLY_GIT:
+                return False
+            if rest[0].lower() == "branch" and any(w not in ("--list", "-a", "-r", "-v", "-vv", "--show-current") for w in rest[1:]):
                 return False
         elif head not in READ_ONLY_COMMANDS:
             return False
@@ -96,7 +140,7 @@ def run_antigravity_images(executable, cwd, prompt, photos, stop, timeout, on_te
     """
     events = queue.Queue()
     allowed = {server["name"] for server in servers}
-    refused = []
+    refused, said_before = [], [0]  # refused actions; how much of the reply came before the last one
     note = on_activity or (lambda text: None)
     deadline = time.monotonic() + timeout
     reply = []
@@ -163,6 +207,7 @@ def run_antigravity_images(executable, cwd, prompt, photos, stop, timeout, on_te
                             send({"id": message["id"], "result": {"outcome": {"outcome": "selected",
                                                                              "optionId": allow["optionId"]}}})
                         else:
+                            said_before[0] = len(reply)
                             refused.append(command_line or tool.get("title") or tool.get("name", "action"))
                             # Reject just this call so the agent continues; "cancelled" would end the whole turn.
                             reject = next((o for o in params.get("options", []) if o.get("kind") == "reject_once"),
@@ -201,6 +246,19 @@ def run_antigravity_images(executable, cwd, prompt, photos, stop, timeout, on_te
             result = call(4, "session/prompt", {"sessionId": session_id, "prompt": blocks})
             if on_usage and result.get("usage"):
                 on_usage(result["usage"])
+            # Antigravity ends its turn when an action is refused. The refusal stands; the job goes on without that action.
+            for attempt in range(MAX_REFUSALS):
+                if not refused or (result.get("stopReason") == "end_turn" and "".join(reply[said_before[0]:]).strip()):
+                    break  # nothing refused, or it went on by itself
+                note("Told Antigravity to go on without the refused action")
+                last, refused[:] = refused[-1], []
+                result = call(6 + attempt, "session/prompt", {"sessionId": session_id, "prompt": [
+                    {"type": "text", "text": REFUSED_PROMPT.format(action=last[:300], allowed=(
+                        COMMANDS_ALLOWED if allow_read_commands else "Commands are not allowed at all."))}]})
+                if on_usage and result.get("usage"):
+                    on_usage(result["usage"])
+                if not refused and not "".join(reply).strip():
+                    refused.append(last)  # for the message below
             answer = "".join(reply).strip()
             if result.get("stopReason") == "end_turn" and answer:
                 return "Done", answer

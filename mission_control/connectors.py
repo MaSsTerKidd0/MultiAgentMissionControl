@@ -276,14 +276,13 @@ def learn_look_tools(vault, servers):
     """Fill in each server's look-only tools. When a server doesn't mark any, only its editor keeps access. Returns notes."""
     notes = []
     for server in servers:
-        if "look" not in (server.get("agents") or {}).values():
-            continue
+        shared = "look" in (server.get("agents") or {}).values()  # otherwise only needed to list what was changed
         try:
             server["look_tools"] = look_tools(vault, server["id"])
             problem = "" if server["look_tools"] else "doesn't mark any tool as look-only"
         except Exception as exc:
             problem = f"couldn't be asked ({str(exc)[:160]})"
-        if problem:
+        if problem and shared:
             server["agents"] = {a: level for a, level in server["agents"].items() if level == "edit"}
             notes.append(f"{server['label']} {problem}, so only its editor may use it.")
     return notes

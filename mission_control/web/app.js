@@ -188,7 +188,7 @@ const fmtSecs = (s) => (s < 60 ? `${Math.floor(s)}s` : `${Math.floor(s / 60)}m $
 const fmtDate = (t) => new Date(t * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const runActive = () => S.run && (S.run.state === "running" || S.run.state === "saving");
 const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0));
-const fmtCost = (c) => (c == null ? "" : c < 0.01 ? `$${c.toFixed(4)}` : `$${c.toFixed(2)}`);
+const fmtCost = (c) => (c == null ? "" : c < 0.01 ? `≈$${c.toFixed(4)}` : `≈$${c.toFixed(2)}`);
 
 /* ---- models ---- */
 const modelOf = (id) => S.models[id]?.model || "";
@@ -217,7 +217,7 @@ function usageHTML(u) {
   if (!u) return "";
   const tip = [`Input ${u.input.toLocaleString()} tokens`, u.cached ? `of which cached ${u.cached.toLocaleString()}` : "",
     `Output ${u.output.toLocaleString()}`, u.reasoning ? `Reasoning ${u.reasoning.toLocaleString()}` : "",
-    u.model ? `Model ${u.model}` : "", u.cost != null ? `Cost ${fmtCost(u.cost)}` : "Cost not reported by this CLI"].filter(Boolean).join("\n");
+    u.model ? `Model ${u.model}` : "", u.cost != null ? `${fmtCost(u.cost)} at API prices. An estimate: with a subscription this comes out of your plan, not a bill` : "Cost not reported by this CLI"].filter(Boolean).join("\n");
   return `<span class="usage" title="${esc(tip)}">↑<b>${fmtTok(u.input)}</b> ↓<b>${fmtTok(u.output)}</b>${u.cost != null ? ` <span class="cost">${fmtCost(u.cost)}</span>` : ""}</span>`;
 }
 

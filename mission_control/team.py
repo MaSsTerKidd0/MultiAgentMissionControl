@@ -411,6 +411,7 @@ class TeamRun:
         self.decision = None
         self.state, self.phase, self.report, self.started = "running", "planning", None, time.time()
         self.start_notes = []
+        self.closing = threading.Lock()  # held while a finished mission writes its state and the project's log
         self.marked, self.results, self.app_changes = [], [], []  # the boss's pick; finished files; what was done in live apps
         self.chat = []                    # messages between the user and the boss, oldest first
         self.max_round, self.spent_before, self.jobs_before = config["rounds"], 0, 0  # limits count per request
@@ -957,7 +958,7 @@ class TeamRun:
         text = text.strip()[:6000] or ("Look at the attached picture." if pictures else "")
         if not text:
             raise ValueError("Write a message first.")
-        with self.lock:
+        with self.closing, self.lock:
             if self.state == "saving":
                 raise ValueError("The mission is being saved. Send your message again in a moment.")
             self.photos += tuple(pictures)
@@ -1045,17 +1046,18 @@ class TeamRun:
         except OSError as exc:
             report = None
             self.publish({"type": "toast", "level": "error", "text": f"Could not save the report: {exc}"})
-        with self.lock:
-            self.report, self.state, self.phase = report or self.report, state, "finished"
-        try:
-            self.save_state()
-        except Exception as exc:  # the mission itself is finished; never leave the screen waiting
-            self.publish({"type": "toast", "level": "error", "text": f"This mission can't be continued later: {exc}"})
-        if self.on_finish:
+        with self.closing:  # a message sent in this moment waits, so it can't mix with what is written here
+            with self.lock:
+                self.report, self.state, self.phase = report or self.report, state, "finished"
             try:
-                self.on_finish(self)
-            except Exception as exc:
-                self.publish({"type": "toast", "level": "error", "text": f"Could not update the note: {exc}"})
+                self.save_state()
+            except Exception as exc:  # the mission itself is finished; never leave the screen waiting
+                self.publish({"type": "toast", "level": "error", "text": f"This mission can't be continued later: {exc}"})
+            if self.on_finish:
+                try:
+                    self.on_finish(self)
+                except Exception as exc:
+                    self.publish({"type": "toast", "level": "error", "text": f"Could not update the note: {exc}"})
         self.refresh()
 
 

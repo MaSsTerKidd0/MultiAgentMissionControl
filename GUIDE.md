@@ -23,14 +23,14 @@ Which plans include each agent, and how much you can use it, is up to each compa
 
 ## 2. Install
 
-1. Download `MissionControl-Setup-0.0.3.exe` from the [Releases page](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases).
+1. Download `MissionControl-Setup-0.0.4.exe` from the [Releases page](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases).
 2. Run it. It installs for your Windows user only and doesn't ask for administrator rights.
 3. Open **Mission Control** from the Start menu.
 
 **Windows may show "Windows protected your PC".** The installer isn't signed with a paid certificate, so Windows doesn't know it. To check that your file is the original, compare its SHA-256 with the one on the release page:
 
 ```powershell
-Get-FileHash .\MissionControl-Setup-0.0.3.exe
+Get-FileHash .\MissionControl-Setup-0.0.4.exe
 ```
 
 If they match, choose **More info**, then **Run anyway**. If they don't, delete the file.
@@ -71,6 +71,9 @@ Press the team button next to the boss to choose:
 - **Connectors:** MCP servers such as Blender or Roblox Studio. They are off until you turn them on. Each app has one editor, by default the boss. The others may look at it and hand in research, models and code, and the boss decides what goes in and where. Changes in the app are real, so save your work first. A project remembers its connectors.
 - **Helpers:** whether a worker may split its job between other workers.
 - **Limits:** minutes per job, rounds of work, web search and a budget for Claude.
+- **Stop under:** how much of a worker's plan must stay unused, 10% at first. Below that, it gets no new jobs, and the boss gives them to someone else. A job that already started is finished. The boss can't start a mission under its own number, but it may still finish one. `0` means never stop.
+
+The boss sees how much of each plan is left. It gives big jobs to workers with plenty left, and only small ones to a worker under 25%. The app gets the numbers from the agents' own programs, and that uses no tokens. When a number isn't known, that worker is never stopped.
 
 Connectors you already set up in Claude Code, Codex, Antigravity or Copilot show up by themselves. Add others under **More → Connectors**.
 
@@ -81,7 +84,7 @@ Connectors you already set up in Claude Code, Codex, Antigravity or Copilot show
 - **Git:** changes, commits and branches of your repositories. When agents build in a repository, they work on their own branch, and nothing reaches your code until you merge it.
 - **Skills:** all skills on your PC. Workers pick from the ones that are on.
 - **Images:** make pictures with Nano Banana. Needs Antigravity.
-- **Usage:** tokens and plan limits.
+- **Usage:** tokens per mission and what is left of each plan. **Check now** asks the agents again.
 - **Mission → Advanced:** every agent answers the same mission, and you set up each one.
 
 ## 7. Where your things are

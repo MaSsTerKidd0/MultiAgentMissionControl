@@ -491,53 +491,64 @@ async function imageAction(kind, file) {
 }
 
 /* ================= Usage & plan limits ================= */
-async function loadQuota() {
+async function loadQuota(fresh = false) {
   try {
-    S.quota = await api("/api/usage/quota");
-    renderAgentStatus();
-    if ($("#view-usage").classList.contains("active")) renderUsage();
+    gotQuota(await api(`/api/usage/quota${fresh ? "?fresh=1" : ""}`));
   } catch { /* the sidebar simply shows no limits */ }
 }
 
+function gotQuota(found) {
+  S.quota = { ...S.quota, ...found };
+  renderAgentStatus();
+  if ($("#view-usage").classList.contains("active")) renderUsage();
+}
+
+const LOW_LEFT = 25;  // the same line as quota.py: under it, the boss gives small jobs only
+const askedText = (d) => Date.now() / 1000 - d.asOf < 60 ? "Asked just now" : `Asked ${esc(relTime(new Date(d.asOf * 1000)))}`;
+const leftOf = (l) => Math.max(0, Math.round(100 - l.used));
+
+/* "66% left" for one agent: the limit that ends its work first */
+function quotaLeft(id) {
+  const tight = S.quota?.[id]?.tight;
+  return tight ? { left: Math.round(tight.left), window: tight.window, low: tight.left < LOW_LEFT } : null;
+}
+
 function quotaMini(id) {
-  const qd = S.quota?.[id];
-  if (!qd?.limits?.length) return "";
-  const rows = qd.limits.filter((l) => l.used != null);
-  if (!rows.length) {
-    const st = qd.limits[0].status;
+  const d = S.quota?.[id], tight = quotaLeft(id);
+  if (!d?.limits?.length) return "";
+  if (!tight) {
+    const st = d.limits[0].status;
     return st ? `<span class="qmini-text">${st === "allowed" ? "Within plan limit" : `Plan limit: ${esc(st)}`}</span>` : "";
   }
-  const top = rows.reduce((m, l) => (l.used > m.used ? l : m), rows[0]);
-  const warn = top.used >= 80;
-  return `<span class="qmini" title="${esc(rows.map((l) => `${l.group} · ${l.window}: ${l.used}% used`).join("\n"))}">
-    <i class="${warn ? "warn" : ""}" style="width:${Math.min(100, top.used)}%"></i></span><span class="qmini-text">${warn ? "⚠ " : ""}${esc(top.window)} ${Math.round(top.used)}% used</span>`;
+  const all = d.limits.filter((l) => l.used != null).map((l) => `${l.group} · ${l.window}: ${leftOf(l)}% left`).join("\n");
+  return `<span class="qmini" title="${esc(all)}"><i class="${tight.low ? "warn" : ""}" style="width:${tight.left}%"></i></span>
+    <span class="qmini-text">${tight.low ? "⚠ " : ""}${tight.left}% left · ${esc(tight.window)}</span>`;
 }
 
 async function loadUsage() {
   $("#usage").innerHTML = `<div class="empty"><span class="spinner"></span> Reading reports…</div>`;
+  loadQuota();  // asking the agents takes a few seconds; the page doesn't wait for it
   try {
-    const [h] = await Promise.all([api("/api/usage/history"), loadQuota()]);
-    S.history = h.history;
+    S.history = (await api("/api/usage/history")).history;
     renderUsage();
   } catch (e) { toast(e.message, "error"); }
 }
 
 function limitsHTML() {
-  const qd = S.quota || {};
-  return `<div class="limits">${SERIES.slice(0, 3).map((s) => {
-    const d = qd[s.id];
+  return `<div class="limits">${SERIES.slice(0, 4).filter((s) => agentById(s.id)?.found !== false).map((s) => {
+    const d = S.quota?.[s.id];
     const rows = d?.limits || [];
-    const asOf = d?.asOf ? (typeof d.asOf === "number" ? new Date(d.asOf * 1000) : new Date(d.asOf)) : null;
+    const resets = (l) => l.reset ? "Full again since the last answer" : l.resetsAt ? `Full again ${esc(relTime(new Date(l.resetsAt * 1000)))}` : "";
     return `<div class="limit-card" style="--agent:${s.color}">
-      <header><span class="avatar">${s.name[0]}</span><b>${s.name}</b><span class="spacer"></span><small class="muted">${esc(d?.source || "")}</small></header>
+      <header><span class="avatar">${s.name[0]}</span><b>${s.name}</b></header>
       ${rows.map((l) => l.used == null
         ? `<div class="limit"><div class="lrow"><span>${esc(l.group)} · ${esc(l.window)}</span><span>${l.status === "allowed" ? `${ICON.check} Within limit` : `⚠ ${esc(l.status || "unknown")}`}</span></div>
-           <small class="muted">${l.resets ? `Window resets ${esc(relTime(l.resets))}` : ""} · the CLI doesn't report a percentage</small></div>`
-        : `<div class="limit"><div class="lrow"><span>${esc(l.group)} · ${esc(l.window)}</span><span><b>${Math.round(l.used)}%</b> used</span></div>
-           <div class="meter"><i class="${l.used >= 80 ? "warn" : ""}" style="width:${Math.min(100, l.used)}%"></i></div>
-           <small class="muted">${l.reset ? "Window has reset since the last report" : l.resets ? `Resets ${esc(relTime(l.resets))}` : ""}${l.used >= 80 ? " · ⚠ near the limit" : ""}</small></div>`).join("")
-        || `<div class="muted small-note">${esc(d?.note || "No limit information yet.")}</div>`}
-      ${asOf ? `<small class="asof muted">As of ${esc(asOf.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</small>` : ""}
+           <small class="muted">${resets(l)} · no percentage known</small></div>`
+        : `<div class="limit"><div class="lrow"><span>${esc(l.group)} · ${esc(l.window)}</span><span><b>${leftOf(l)}%</b> left</span></div>
+           <div class="meter"><i class="${leftOf(l) < LOW_LEFT ? "warn" : ""}" style="width:${leftOf(l)}%"></i></div>
+           <small class="muted">${[resets(l), leftOf(l) < LOW_LEFT ? "⚠ low" : ""].filter(Boolean).join(" · ")}</small></div>`).join("")
+        || `<div class="muted small-note">${d ? esc(d.note || "No limit information yet.") : `<span class="spinner"></span> Asking ${esc(s.name)}…`}</div>`}
+      ${d?.asOf ? `<small class="asof muted">${d.old ? `⚠ ${esc(s.name)} didn't answer just now, so this is an older number. ` : ""}${askedText(d)}</small>` : ""}
     </div>`;
   }).join("")}</div>`;
 }
@@ -582,7 +593,7 @@ function renderUsage() {
   const chart = rows.length ? usageChart(rows, used) : `<div class="empty">No mission has token usage yet. Run a mission — each agent's usage is recorded when it finishes.</div>`;
   const modelRows = Object.values(byModel).sort((a, b) => b.input + b.output - (a.input + a.output));
   $("#usage").innerHTML = `
-    <h3 class="section-title">Plan limits</h3>${limitsHTML()}
+    <div class="limits-head"><h3 class="section-title">What is left of your plans</h3><span class="spacer"></span><button class="btn small ghost" data-limits-fresh>Check now</button></div>${limitsHTML()}
     <h3 class="section-title">Missions</h3>${tiles}
     <div class="chart-card">
       <div class="chart-head"><div class="legend">${used.map((s) => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join("")}</div>
@@ -825,6 +836,8 @@ async function runTask(file, override = {}) {
   $("#usage").addEventListener("mousemove", chartHover);
   $("#usage").addEventListener("mouseleave", () => { const tip = $("#chartTip"); if (tip) tip.hidden = true; });
   $("#usage").addEventListener("click", (e) => {
+    const fresh = e.target.closest("[data-limits-fresh]");
+    if (fresh) { fresh.disabled = true; fresh.innerHTML = `<span class="spinner"></span> Asking…`; return loadQuota(true).then(renderUsage); }
     if (e.target.closest("[data-usage-table]")) { S.usageTable = !S.usageTable; return renderUsage(); }
     const hit = e.target.closest(".hit");
     if (hit) { const m = S._stacks[+hit.dataset.idx].m; S.activeMission = m.file; setView("history"); openMission(m.file); }
@@ -833,7 +846,7 @@ async function runTask(file, override = {}) {
   // refresh limits after a mission, and every few minutes
   let wasActive = false;
   setInterval(() => { const now = runActive(); if (wasActive && !now) loadQuota(); wasActive = now; }, 2000);
-  setInterval(loadQuota, 5 * 60 * 1000);
+  setInterval(() => loadQuota(), 5 * 60 * 1000);
   loadRepos();
   loadQuota();
   api("/api/images").then((r) => { if (r.job) onImageEvent(r.job); }).catch(() => {});

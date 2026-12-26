@@ -566,6 +566,8 @@ function handleEvent(ev) {
     }
   } else if (ev.type === "image") {
     onImageEvent(ev.job);
+  } else if (ev.type === "quota") {
+    if (typeof gotQuota === "function") gotQuota(ev.quota);
   } else if (ev.type === "update") {
     if (typeof applyUpdate === "function") applyUpdate(ev.update);
   } else if (ev.type === "skills") {

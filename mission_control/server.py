@@ -399,7 +399,7 @@ class Handler(BaseHTTPRequestHandler):
         found = connectors.inventory(self.app.vault)["connectors"]
         known = connectors._json(connectors.TOOLS_FILE)
         self.send_json({"roles": team.ROLES, "images": team.IMAGE_WORKER,
-                        "webAgents": sorted(team.WEB_AGENTS), "skillsOn": len(skills.enabled(self.app.vault)),
+                        "webAgents": sorted(team.WEB_AGENTS), "floor": quota.FLOOR, "skillsOn": len(skills.enabled(self.app.vault)),
                         "connectorLook": {c["name"]: known.get(c["id"], {}).get("look") for c in found}})
 
     def api_team_run(self, query):
@@ -731,7 +731,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"history": notes.usage_history(self.app.vault)})
 
     def api_quota(self, query):
-        self.send_json(quota.snapshot())
+        self.send_json(quota.snapshot(15 if query.get("fresh") else None))
 
     # ---------- images ----------
     def api_images(self, query):

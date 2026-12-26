@@ -8,7 +8,7 @@ const PHASES = { talking: "Reading your message", planning: "Making the plan", a
 
 Object.assign(S, {
   missionMode: store.get("missionMode", "boss"),
-  team: { boss: { agent: "claude", model: "", effort: "" }, members: {}, connectors: {}, web: true, approve: true,
+  team: { boss: { agent: "claude", model: "", effort: "" }, members: {}, connectors: {}, floors: {}, web: true, approve: true,
     minutes: 20, budget: "", rounds: 3, helpers: 1, ...store.get("team", {}) },
   teamInfo: null,
   talkPics: [],
@@ -19,6 +19,7 @@ const workerInfo = (id) => id === "images"
   : agentById(id) || { id, name: id, color: "var(--faint)", found: false, models: [] };
 const teamWorkers = () => [...S.agents.map((a) => a.id), "images"].map(workerInfo);
 const memberOf = (id) => ({ on: true, role: S.teamInfo?.roles[id] || "", model: "", ...(S.team.members[id] || {}) });
+const floorOf = (id) => S.team.floors[id] ?? S.teamInfo?.floor ?? 10;  // percent of the plan left under which it gets no new jobs
 const teamBusy = (id) => (S.run.jobs || []).find((j) => isLive(j.status) && j.status === "Running" && (j.worker === id || (j.worker === "images" && id === "antigravity")))
   || (S.run.boss?.agent === id && S.run.boss.status === "Running" ? S.run.boss : null);
 
@@ -98,6 +99,7 @@ function teamPayload(mission) {
   const members = {};
   for (const w of teamWorkers()) { const m = memberOf(w.id); if (w.found && m.on) members[w.id] = m; }
   return { mission, boss: S.team.boss, members, web: S.team.web, approve: S.team.approve, minutes: S.team.minutes,
+    floors: Object.fromEntries(S.agents.map((a) => [a.id, floorOf(a.id)])),
     budget: S.team.budget || null, rounds: S.team.rounds, helpers: S.team.helpers,
     connectors: teamConnectors().filter((c) => c.on).map((c) => ({ id: c.id, editor: c.editor, look: c.look })),
     photos: S.photos.map((p) => p.id), project: S.projectSel || null, repo: S.repoSel || null };
@@ -108,6 +110,7 @@ async function startTeamRun() {
   if (!mission) { toast("Write a mission first", "error"); $("#missionInput").focus(); return; }
   if (S.photos.some((p) => p.loading)) { toast("Photos are still uploading — one moment"); return; }
   if (runActive()) { toast("A mission is already running", "error"); return; }
+  if (!S.agents.length) { toast("Still finding your agents — one moment"); return; }  // the team would be the boss alone
   $("#runBtn").disabled = true;
   try {
     const snap = await api("/api/team/run", { body: teamPayload(mission) });
@@ -132,7 +135,10 @@ function teamModal() {
           <input data-tm-role="${w.id}" value="${esc(m.role)}" maxlength="300" aria-label="What ${esc(w.name)} is good at" ${w.found ? "" : "disabled"}>
           ${w.id === "images" ? `<span class="muted small-note">Makes picture files</span>` : `<select data-tm-model="${w.id}" aria-label="Model for ${esc(w.name)}" ${w.found ? "" : "disabled"}>
             <option value="">Boss picks the model</option>${(w.models || []).map((x) => `<option value="${esc(x.id)}" ${x.id === m.model ? "selected" : ""}>${esc(x.label)}</option>`).join("")}</select>`}
+          ${w.id === "images" ? `<span class="muted small-note">Uses Antigravity's plan</span>` : `<label class="tm-floor">${leftHTML(w.id)}<span>stop under</span>
+            <input type="number" min="0" max="90" data-tm-floor="${w.id}" value="${esc(floorOf(w.id))}" aria-label="Give ${esc(w.name)} no new jobs under this percent" ${w.found ? "" : "disabled"}><span>%</span></label>`}
         </div>`; }).join("")}</div>
+      <p class="small-note muted">The boss sees how much of each plan is left and gives small jobs to a worker that is low. Under your number, a worker gets no new jobs; one it already started is finished. 0 means never stop.</p>
       <div class="section-title">Connectors</div>
       ${conns.length ? `<div class="tm-rows">${conns.map((c) => `
         <div class="tm-row uses ${c.on ? "" : "off"}">
@@ -159,6 +165,18 @@ function teamModal() {
     </div>`);
 }
 
+function leftHTML(id) {
+  const tight = quotaLeft(id);
+  return tight ? `<b class="${tight.low ? "warn" : ""}" title="${esc(tight.window)} limit">${tight.left}% left</b>` : `<b class="muted">not known</b>`;
+}
+
+/* what the user wants to know before starting: is there enough left for this plan? */
+function planLeftHTML(run) {
+  const agents = [...new Set([run.boss.agent, ...run.jobs.map((j) => j.worker === "images" ? "antigravity" : j.worker)])];
+  const known = agents.filter(quotaLeft);
+  return known.length ? `<p class="tr-left">Left of your plans: ${known.map((id) => `<span>${esc(workerInfo(id).name)} ${leftHTML(id)}</span>`).join("")}</p>` : "";
+}
+
 function lookNote(c) {
   const tools = S.teamInfo?.connectorLook?.[c.name];
   return !tools ? "" : tools.length ? `${tools.length} look-only tools` : "it marks none, so only the editor gets in";
@@ -169,7 +187,10 @@ function onTeamInput(e) {
   const member = (id, change) => { S.team.members[id] = { ...memberOf(id), ...change }; };
   if (d.tmOn) member(d.tmOn, { on: t.checked });
   else if (d.tmRole) member(d.tmRole, { role: t.value });
-  else if (d.tmModel) member(d.tmModel, { model: t.value });
+  else if (d.tmFloor) {
+    if (t.value === "") delete S.team.floors[d.tmFloor];
+    else S.team.floors[d.tmFloor] = Math.max(0, Math.min(90, Math.round(Number(t.value))));
+  } else if (d.tmModel) member(d.tmModel, { model: t.value });
   else if (d.tmConn) { t.closest(".tm-row").classList.toggle("off", !t.checked); return setConnector(d.tmConn, { on: t.checked }); }
   else if (d.tmEditor) return setConnector(d.tmEditor, { editor: t.value });
   else if (d.tmLook) return setConnector(d.tmLook, { look: t.checked });
@@ -198,7 +219,7 @@ function bossCardHTML(run) {
       ${chatHTML(run)}
       ${run.summary && run.chat.length && run.phase === "approval" && runActive() ? `<p class="tr-summary">${esc(run.summary)}</p>` : ""}
       ${run.notes.length ? `<details class="tr-notes" ${run.phase === "approval" ? "open" : ""}><summary>Mission Control changed ${run.notes.length} thing${run.notes.length === 1 ? "" : "s"} in the plan</summary><ul>${run.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}
-      ${run.phase === "approval" && runActive() ? `
+      ${run.phase === "approval" && runActive() ? `${planLeftHTML(run)}
         <div class="tr-approve"><textarea id="planChange" rows="2" aria-label="What should change in the plan" placeholder="Want something different? Write it here and press Change the plan."></textarea>
           <div><button class="btn ghost" data-team-decide="change">Change the plan</button><button class="btn primary" data-team-decide="go">Start the team</button></div></div>` : ""}
       ${run.error ? `<p class="tr-error">${esc(run.error)}</p>` : ""}

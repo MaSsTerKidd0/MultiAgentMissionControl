@@ -23,14 +23,14 @@ Which plans include each agent, and how much you can use it, is up to each compa
 
 ## 2. Install
 
-1. Download `MissionControl-Setup-0.0.4.exe` from the [Releases page](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases).
+1. Download `MissionControl-Setup-0.0.5.exe` from the [Releases page](https://github.com/MaSsTerKidd0/MultiAgentMissionControl/releases).
 2. Run it. It installs for your Windows user only and doesn't ask for administrator rights.
 3. Open **Mission Control** from the Start menu.
 
 **Windows may show "Windows protected your PC".** The installer isn't signed with a paid certificate, so Windows doesn't know it. To check that your file is the original, compare its SHA-256 with the one on the release page:
 
 ```powershell
-Get-FileHash .\MissionControl-Setup-0.0.4.exe
+Get-FileHash .\MissionControl-Setup-0.0.5.exe
 ```
 
 If they match, choose **More info**, then **Run anyway**. If they don't, delete the file.
@@ -69,6 +69,9 @@ Press the team button next to the boss to choose:
 
 - **Workers:** who may work, what each is good at, and which model it uses.
 - **Connectors:** MCP servers such as Blender or Roblox Studio. They are off until you turn them on. Each app has one editor, by default the boss. The others may look at it and hand in research, models and code, and the boss decides what goes in and where. Changes in the app are real, so save your work first. A project remembers its connectors.
+- **Whoever makes it puts it in:** choose this for an app when the boss would do too much of the work. The workers you tick put their own work into the app, one at a time. The boss looks at the app after each change. If something is wrong, the worker gets one try to fix it. If it is still wrong, nothing else is changed in that app until the boss has decided what to do.
+- **Wait for my review:** after a round that changed a connected app, the team waits. Try the result, then press **Looks good, go on**, or write what should change. After two hours without an answer the mission is put aside, and you can go on with it later. You can also choose every round, or never.
+- **Browser:** workers can open public web pages in a browser of their own, and you can watch. Needs Microsoft Edge.
 - **Helpers:** whether a worker may split its job between other workers.
 - **Limits:** minutes per job, rounds of work, web search and a budget for Claude.
 - **Stop under:** how much of a worker's plan must stay unused, 10% at first. Below that, it gets no new jobs, and the boss gives them to someone else. A job that already started is finished. The boss can't start a mission under its own number, but it may still finish one. `0` means never stop.
@@ -81,6 +84,7 @@ Connectors you already set up in Claude Code, Codex, Antigravity or Copilot show
 
 - **Projects:** one note per project. It remembers where you stopped, and every mission started from it gets that context.
 - **Board:** tasks as cards. **Run** gives a card to its owner.
+- **Watching the browser:** the pane at the side opens when a worker opens its first page. Click a step to see how the page looked then, or press **Watch** on a job. The browser is empty: it has none of your sign-ins, and it can't open anything on your PC or home network. It never fills in passwords or card numbers. Workers search with their own web search, because search sites refuse automated browsers. Copilot has no web search, so it only opens addresses. The pictures are gone when you close Mission Control; the list of pages stays in the report.
 - **Git:** changes, commits and branches of your repositories. When agents build in a repository, they work on their own branch, and nothing reaches your code until you merge it.
 - **Skills:** all skills on your PC. Workers pick from the ones that are on.
 - **Images:** make pictures with Nano Banana. Needs Antigravity.

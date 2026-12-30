@@ -15,11 +15,12 @@ FOLDER = "Projects"
 STATUSES = ["active", "paused", "done"]
 SECTIONS = {"summary": "Summary", "state": "Current state", "next": "Next step", "notes": "Notes"}
 META_FIELDS = {"status", "repo", "agents", "mode", "connectors"}
-CONNECTOR = re.compile(r"\s*(.+?)\s*\((boss|everyone|nobody|codex|claude|antigravity|copilot) edits?(, others look)?\)\s*$")
+_WHO = "|".join(("boss", "everyone", "nobody", *AGENTS))
+CONNECTOR = re.compile(rf"\s*(.+?)\s*\(((?:{_WHO})(?:\+(?:{_WHO}))*) edits?(, others look)?\)\s*$")
 
 
 def parse_connectors(text):
-    """`stage (boss edits, others look); other (codex edits)` -> [{name, editor, look}]. Readable in Obsidian too."""
+    """`stage (boss edits, others look); other (codex+copilot edits)` -> [{name, editor, look}]. Readable in Obsidian too."""
     found = [CONNECTOR.match(part) for part in (text or "").split(";")]
     return [{"name": m.group(1), "editor": m.group(2), "look": bool(m.group(3))} for m in found if m]
 

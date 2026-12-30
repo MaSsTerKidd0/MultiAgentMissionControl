@@ -183,7 +183,7 @@ const agentByOwner = (owner) => {
 };
 const statusClass = (s) => "s-" + slug(s);
 const angleOf = (id) => (S.angles[id] || (S.repoSel ? agentById(id)?.buildAngle : "") || agentById(id)?.angle || "").trim();
-const isLive = (s) => s === "Running" || s === "Queued";
+const isLive = (s) => s === "Running" || s === "Queued" || s === "Checking";
 const fmtSecs = (s) => (s < 60 ? `${Math.floor(s)}s` : `${Math.floor(s / 60)}m ${String(Math.floor(s % 60)).padStart(2, "0")}s`);
 const fmtDate = (t) => new Date(t * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const runActive = () => S.run && (S.run.state === "running" || S.run.state === "saving");
@@ -566,6 +566,8 @@ function handleEvent(ev) {
     }
   } else if (ev.type === "image") {
     onImageEvent(ev.job);
+  } else if (ev.type === "browser") {
+    if (S.run?.id === ev.run) onBrowserEvent(ev.view);
   } else if (ev.type === "quota") {
     if (typeof gotQuota === "function") gotQuota(ev.quota);
   } else if (ev.type === "update") {

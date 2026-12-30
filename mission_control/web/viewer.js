@@ -11,7 +11,7 @@ const countsHTML = (r) => r.add || r.del ? `<span class="rs-count"><b class="plu
 
 /* ================= the box under the boss's answer ================= */
 function resultsHTML(run) {
-  if (runActive() || (!run.results?.length && !run.app_changes?.length)) return "";
+  if ((runActive() && run.phase !== "review") || (!run.results?.length && !run.app_changes?.length)) return "";
   const pictures = run.repo ? [] : run.results.filter((r) => IMG_FILE.test(r.file));
   const rest = run.results.filter((r) => !pictures.includes(r));
   const apps = [...new Set(run.app_changes.map((c) => c.app))];
@@ -67,8 +67,68 @@ function renderViewer() {
   const tab = v.tabs.find((t) => t.id === v.active) || v.tabs[0];
   $("#viewerTabs").innerHTML = v.tabs.map((t) => `<div class="vw-tab ${t === tab ? "on" : ""}"><button role="tab" aria-selected="${t === tab}" data-vw-tab="${esc(t.id)}" title="${esc(t.file || t.title)}">${esc(t.title)}</button>
     <button data-vw-close="${esc(t.id)}" aria-label="Close ${esc(t.title)}">${ICON.x}</button></div>`).join("");
-  $("#viewerBody").innerHTML = tab.app ? appTabHTML(tab.app) : fileTabHTML(tab);
+  $("#viewerBody").innerHTML = tab.job ? browserTabHTML(tab) : tab.app ? appTabHTML(tab.app) : fileTabHTML(tab);
   $("#viewerTabs .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (tab.job) showFrame(tab, true);
+}
+
+/* ================= the team's browser ================= */
+const viewOf = (job) => S.run?.views?.find((v) => v.job === job);
+const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } };
+const WEB_ICON = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.6-3.8-9S9.4 5.6 12 3z"/></svg>`;
+
+/* the line on a job's card */
+function browserRowHTML(j) {
+  const v = viewOf(j.id), last = v?.steps[v.steps.length - 1];
+  if (v) return `<button class="tr-web" data-view-web="${esc(j.id)}">${WEB_ICON}<span>${v.live ? `<i class="dot live"></i>` : ""}${esc(last?.what || "Browser")}${v.page.url ? ` · ${esc(hostOf(v.page.url))}` : ""}</span><b>${v.live ? "Watch" : `See ${v.steps.length} step${v.steps.length === 1 ? "" : "s"}`}</b></button>`;
+  return j.pages?.length ? `<details class="tr-more"><summary>${j.pages.length} web page${j.pages.length === 1 ? "" : "s"} it opened</summary><ul class="tr-files">${j.pages.map((p) =>
+    `<li><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.title || p.url)}</a></li>`).join("")}</ul></details>` : "";
+}
+
+function browserTabHTML(tab) {
+  const v = viewOf(tab.job);
+  if (!v) return `<div class="empty">These pictures are only kept while Mission Control is open.</div>`;
+  const step = v.steps.find((s) => s.n === tab.step), page = step || v.page;
+  return `<div class="vw-head"><div><h2>${esc(step ? step.what : v.live ? `${workerInfo(v.worker).name} is browsing` : `What ${workerInfo(v.worker).name} looked at`)}</h2><p>${esc(v.title)}</p></div>
+      <div class="vw-actions">${step && v.live ? `<button class="btn small ghost" data-web-live>Back to live</button>` : ""}${/^https?:/.test(page.url) ? `<a class="btn small ghost" href="${esc(page.url)}" target="_blank" rel="noopener noreferrer">Open in my browser</a>` : ""}</div></div>
+    <div class="vw-scroll"><div class="vw-web"><div class="vw-address">${v.live && !step ? `<i class="dot live"></i>` : ""}<span>${esc(page.url || "No page opened yet")}</span></div>
+      ${step && !step.seen ? `<div class="empty">${esc(workerInfo(v.worker).name)} did this with its own web search, so there is no picture.</div>` : `<img data-web-frame alt="${esc(page.title || "The page")}">`}</div>
+      <ol class="vw-trail">${[...v.steps].reverse().map((s) => `<li><button data-web-step="${s.n}" class="${s.n === tab.step ? "on" : ""}"><time>${new Date(s.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time><span>${esc(s.what)}</span></button></li>`).join("")}</ol></div>`;
+}
+
+/* puts the picture in place; while the page is live it is asked again a little later, only when this tab is open */
+async function showFrame(tab, fresh) {
+  clearTimeout(tab.timer);
+  const image = $("#viewerBody [data-web-frame]"), v = viewOf(tab.job);
+  if (!image || !v || S.viewer.tabs.find((t) => t.id === S.viewer.active) !== tab) return;
+  if (tab.shown && fresh) image.src = tab.shown;  // no flicker while the new one is on its way
+  try {
+    const wanted = tab.step ? `step=${tab.step}` : `after=${fresh ? "" : tab.frame ?? ""}`;
+    const answer = await fetch(`/api/browser/frame?run=${S.run.id}&job=${encodeURIComponent(tab.job)}&${wanted}`, { headers: { "X-Token": TOKEN } });
+    if (answer.status === 200) {
+      const url = URL.createObjectURL(await answer.blob()), old = tab.shown;
+      tab.shown = url;
+      const now = $("#viewerBody [data-web-frame]");
+      if (now && S.viewer.active === tab.id) now.src = url;
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+    }
+  } catch { /* the app is closing or busy; the next try shows it */ }
+  if (v.live && !tab.step && !document.hidden) tab.timer = setTimeout(() => showFrame(tab), 600);
+  else if (v.live && !tab.step) tab.timer = setTimeout(() => showFrame(tab), 3000);
+}
+
+const openWeb = (job) => openTab({ id: `web:${job}`, title: `Browser: ${workerInfo(viewOf(job)?.worker || "").name}`, job });
+
+function onBrowserEvent(view) {
+  S.run.views = [...(S.run.views || []).filter((v) => v.job !== view.job), view];
+  const card = $(`#teamRun [data-job="${CSS.escape(view.job)}"]`), job = S.run.jobs?.find((j) => j.id === view.job);
+  const row = card?.querySelector(".tr-web");
+  if (row && job) row.outerHTML = browserRowHTML(job);
+  else if (card) renderTeam();
+  // the first time a mission opens a page the pane opens by itself; closed, it stays closed
+  if (view.live && view.page.url && S.viewer.shownFor !== S.run.id && innerWidth > 1100) { S.viewer.shownFor = S.run.id; if (!S.viewer.tabs.length || S.viewer.run !== S.run.id) return openWeb(view.job); }
+  const tab = S.viewer.tabs.find((t) => t.id === `web:${view.job}`);
+  if (tab && S.viewer.active === tab.id && !tab.step) renderViewer();
 }
 
 function appTabHTML(app) {
@@ -103,6 +163,8 @@ function fileTabHTML(tab) {
   document.addEventListener("click", (e) => {
     const file = e.target.closest("[data-view-file]");
     if (file) return viewFile(file.dataset.viewFile);
+    const web = e.target.closest("[data-view-web]");
+    if (web) return openWeb(web.dataset.viewWeb);
     const app = e.target.closest("[data-view-app]");
     if (app) return openTab({ id: `app:${app.dataset.viewApp}`, title: app.dataset.viewApp, app: app.dataset.viewApp });
   });
@@ -111,6 +173,8 @@ function fileTabHTML(tab) {
     if (hit("data-vw-close")) return closeTab(hit("data-vw-close").dataset.vwClose);
     if (hit("data-vw-tab")) { v.active = hit("data-vw-tab").dataset.vwTab; return renderViewer(); }
     if (hit("data-vw-closeall")) { v.tabs = []; return renderViewer(); }
+    if (hit("data-web-step")) { tab.step = Number(hit("data-web-step").dataset.webStep); return renderViewer(); }
+    if (hit("data-web-live")) { tab.step = null; return renderViewer(); }
     if (hit("data-vw-mode")) { tab.mode = hit("data-vw-mode").dataset.vwMode; return renderViewer(); }
     if (hit("data-vw-copy")) return navigator.clipboard.writeText(tab.data.text).then(() => toast("Copied", "ok"));
     if (hit("data-vw-open") || hit("data-vw-show")) {

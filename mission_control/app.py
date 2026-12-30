@@ -2,7 +2,6 @@
 import argparse
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -13,6 +12,7 @@ import webbrowser
 from pathlib import Path
 
 from . import __version__, paths, update
+from .browser import find_edge
 from .env import load_env
 from .server import CODE_VERSION, make_server
 
@@ -62,14 +62,6 @@ def replace_stale_server(info, port):
         if not already_running(port):
             return True
     return False
-
-
-def find_edge():
-    candidates = [shutil.which("msedge.exe"),
-                  os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
-                  os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
-                  os.path.expandvars(r"%LocalAppData%\Microsoft\Edge\Application\msedge.exe")]
-    return next((c for c in candidates if c and Path(c).is_file()), None)
 
 
 def open_window(url):

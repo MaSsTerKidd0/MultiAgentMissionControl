@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 from mission_photos import load_photo_bytes
 
-from . import __version__, connectors, core, gitops, images, paths, projects, quota, results, settings, skills, team, update, vault as notes, whatsnew
+from . import __version__, browser, connectors, core, gitops, images, paths, projects, quota, results, settings, skills, team, update, vault as notes, whatsnew
 
 WEB = Path(__file__).resolve().parent / "web"
 
@@ -146,12 +146,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed_host():
             return self.send_json({"error": "Bad host"}, 403)
         try:
-            if method == "GET" and not path.startswith(("/api/", "/vault-file")):
+            if method == "GET" and not path.startswith(("/api/", "/vault-file", "/mcp/")):
                 return self.static(path)
             if path == "/api/hello":
                 # The launcher compares the version to replace a server still running older code.
                 return self.send_json({"app": "mission-control", "version": CODE_VERSION, "pid": os.getpid(),
                                        "busy": self.app.busy})
+            if path == "/mcp/browser":  # for the agents; every job has its own key instead of the window's token
+                return self.mcp_browser(method)
             if not self.authorized(query):
                 return self.send_json({"error": "Unauthorized"}, 401)
             if path == "/vault-file":
@@ -317,7 +319,8 @@ class Handler(BaseHTTPRequestHandler):
             for server in servers:
                 rule = rules.get(server["label"].lower())
                 if rule:
-                    editor = "nobody" if rule["editor"] == "boss" else rule["editor"]
+                    # here all agents work at the same time, so an app several may edit in turn has no editor either
+                    editor = "nobody" if rule["editor"] in ("boss", "everyone") or "+" in rule["editor"] else rule["editor"]
                     server.update(id=found[server["label"].lower()], agents=team.access_for(editor, rule["look"], None))
             connectors.learn_look_tools(app.vault, servers)
         memory = notes.read_memory(app.vault)
@@ -399,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
         found = connectors.inventory(self.app.vault)["connectors"]
         known = connectors._json(connectors.TOOLS_FILE)
         self.send_json({"roles": team.ROLES, "images": team.IMAGE_WORKER,
-                        "webAgents": sorted(team.WEB_AGENTS), "floor": quota.FLOOR, "skillsOn": len(skills.enabled(self.app.vault)),
+                        "webAgents": sorted(team.WEB_AGENTS), "browser": bool(browser.find_edge()), "floor": quota.FLOOR, "skillsOn": len(skills.enabled(self.app.vault)),
                         "connectorLook": {c["name"]: known.get(c["id"], {}).get("look") for c in found}})
 
     def api_team_run(self, query):
@@ -422,7 +425,7 @@ class Handler(BaseHTTPRequestHandler):
         project, context, on_finish = self.project_context(data)
         app.run = team.TeamRun(app.broker, app.vault, mission, config, servers, skills.enabled(app.vault), photos,
                                notes.read_memory(app.vault), context or "", app.agents or app.refresh_agents(),
-                               repo=repo, project=project, on_finish=on_finish)
+                               repo=repo, project=project, on_finish=on_finish, port=app.port)
         app.run.start()
         self.send_json(app.run.snapshot())
 
@@ -438,6 +441,35 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(run, team.TeamRun) or run.id != run_id:
             raise ValueError("Open the mission again from History to see its files.")
         return run
+
+    # ---------- the team's browser ----------
+    def mcp_browser(self, method):
+        """The browser as an MCP server (streamable HTTP, answers as plain JSON, no sessions)."""
+        found = getattr(self.app.run, "browser", None)
+        message = self.body_json()
+        if method != "POST":
+            return self.send_json({"error": "Use POST"}, 405)
+        if not found or not found.view_for(self.headers.get("X-Browser-Key")):
+            return self.send_json({"error": "Unknown browser key"}, 401)
+        key = self.headers["X-Browser-Key"]
+        answers = [a for a in (found.handle(key, m) for m in (message if isinstance(message, list) else [message])) if a]
+        if not answers:
+            return self.send_bytes(b"", "application/json", 202)
+        self.send_json(answers if isinstance(message, list) else answers[0])
+
+    def api_browser_frame(self, query):
+        """The newest picture of a job's page, or the one that belongs to a step. 204 when there is nothing newer than `after`."""
+        value = lambda name: (query.get(name) or [""])[0]
+        run = self._team_run(value("run"))
+        view = run.browser.views.get(value("job")) if run.browser else None
+        if not view:
+            raise ValueError("This page is no longer kept.")
+        picture, number = view.frame, view.frame_number
+        if value("step"):
+            picture = next((s["picture"] for s in view.steps if str(s["n"]) == value("step")), None)
+        elif value("after") == str(number):
+            picture = None
+        self.send_bytes(picture or b"", "image/jpeg", 200 if picture else 204)
 
     def api_team_file(self, query):
         self.send_json(results.read(self._team_run((query.get("run") or [""])[0]), (query.get("file") or [""])[0]))
@@ -464,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
             _, context, on_finish = self.project_context({"project": None if gone or not saved["project"] else saved["project"]["file"]})
             app.run = team.TeamRun(app.broker, app.vault, saved["mission"], saved["config"], servers, skills.enabled(app.vault), (),
                                    notes.read_memory(app.vault), context or "", app.agents or app.refresh_agents(),
-                                   on_finish=on_finish).restore(saved)
+                                   on_finish=on_finish, port=app.port).restore(saved)
             app.run.refresh()
         self.send_json(app.run.snapshot())
 
@@ -818,6 +850,7 @@ ROUTES = [
     (r"/api/team/say", "POST", "api_team_say"),
     (r"/api/team/open", "POST", "api_team_open"),
     (r"/api/team/file", "GET", "api_team_file"),
+    (r"/api/browser/frame", "GET", "api_browser_frame"),
     (r"/api/team/file/open", "POST", "api_team_file_open"),
     (r"/api/prepare", "POST", "api_prepare"),
     (r"/api/stop", "POST", "api_stop"),

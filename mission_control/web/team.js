@@ -3,12 +3,12 @@
    Loaded after app.js and features.js. */
 
 const IMG_FILE = /\.(png|jpe?g|webp|gif)$/i;
-const PHASES = { talking: "Reading your message", planning: "Making the plan", approval: "Waiting for your OK", working: "Team at work",
+const PHASES = { talking: "Reading your message", planning: "Making the plan", approval: "Waiting for your OK", review: "Waiting for your review", working: "Team at work",
   reviewing: "Checking the work", saving: "Saving", finished: "Finished" };
 
 Object.assign(S, {
   missionMode: store.get("missionMode", "boss"),
-  team: { boss: { agent: "claude", model: "", effort: "" }, members: {}, connectors: {}, floors: {}, web: true, approve: true,
+  team: { boss: { agent: "claude", model: "", effort: "" }, members: {}, connectors: {}, floors: {}, web: true, browser: true, approve: true, review: "app",
     minutes: 20, budget: "", rounds: 3, helpers: 1, ...store.get("team", {}) },
   teamInfo: null,
   talkPics: [],
@@ -56,8 +56,12 @@ function setConnector(name, change) {
     .catch((e) => toast(e.message, "error")), 400);
 }
 
+/* several agents may edit an app in turn: "everyone", or their ids joined by "+". The boss is always one of them. */
+const isShared = (editor) => editor === "everyone" || editor.includes("+");
+const mayEdit = (editor, id) => editor === "everyone" || id === S.team.boss.agent || editor.split("+").includes(id);
 const connectorRule = (c) => {
-  const who = { boss: "the boss edits", everyone: "everyone edits", nobody: "nobody edits" }[c.editor] || `${agentById(c.editor)?.name || c.editor} edits`;
+  const several = c.editor.includes("+") ? `${c.editor.split("+").map((x) => x === "boss" ? "the boss" : agentById(x)?.name || x).join(", ")} edit in turn` : "";
+  const who = several || { boss: "the boss edits", everyone: "everyone edits in turn", nobody: "nobody edits" }[c.editor] || `${agentById(c.editor)?.name || c.editor} edits`;
   return `${who}${c.look && c.editor !== "everyone" ? ", others look" : ""}`;
 };
 
@@ -98,7 +102,7 @@ function renderTeamPill() {
 function teamPayload(mission) {
   const members = {};
   for (const w of teamWorkers()) { const m = memberOf(w.id); if (w.found && m.on) members[w.id] = m; }
-  return { mission, boss: S.team.boss, members, web: S.team.web, approve: S.team.approve, minutes: S.team.minutes,
+  return { mission, boss: S.team.boss, members, web: S.team.web, browser: S.team.browser, approve: S.team.approve, review: S.team.review, minutes: S.team.minutes,
     floors: Object.fromEntries(S.agents.map((a) => [a.id, floorOf(a.id)])),
     budget: S.team.budget || null, rounds: S.team.rounds, helpers: S.team.helpers,
     connectors: teamConnectors().filter((c) => c.on).map((c) => ({ id: c.id, editor: c.editor, look: c.look })),
@@ -143,17 +147,23 @@ function teamModal() {
       ${conns.length ? `<div class="tm-rows">${conns.map((c) => `
         <div class="tm-row uses ${c.on ? "" : "off"}">
           <label class="pick"><input type="checkbox" data-tm-conn="${esc(c.name)}" ${c.on ? "checked" : ""}><b>${esc(c.name)}</b></label>
-          <select data-tm-editor="${esc(c.name)}" aria-label="Who may change things in ${esc(c.name)}">${[["boss", "The boss edits"], ...S.agents.map((a) => [a.id, `${a.name} edits`]), ["everyone", "Everyone edits, one at a time"], ["nobody", "Nobody edits"]]
-            .map(([v, l]) => `<option value="${v}" ${v === c.editor ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+          <select data-tm-editor="${esc(c.name)}" aria-label="Who may change things in ${esc(c.name)}">${[["boss", "The boss edits"], ...S.agents.map((a) => [a.id, `${a.name} edits`]), ["everyone", "Whoever makes it puts it in"], ["nobody", "Nobody edits"]]
+            .map(([v, l]) => `<option value="${v}" ${v === (isShared(c.editor) ? "everyone" : c.editor) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
           <label class="pick"><input type="checkbox" data-tm-look="${esc(c.name)}" ${c.look ? "checked" : ""}>Others may look<small>${lookNote(c)}</small></label>
+          <div class="tm-who" ${isShared(c.editor) ? "" : "hidden"}><span class="muted">May edit, one at a time:</span>${S.agents.map((a) => { const boss = a.id === S.team.boss.agent;
+            return `<label class="pick"><input type="checkbox" data-tm-may="${esc(c.name)}" value="${a.id}" ${mayEdit(c.editor, a.id) ? "checked" : ""} ${boss ? "disabled" : ""}>${esc(a.name)}</label>`; }).join("")}
+            <small class="muted">The boss checks the app after each change, before the next one starts.</small></div>
         </div>`).join("")}</div>
-        <p class="small-note muted">Changes in a connected app are real. The others hand in research, models and code; the editor decides what goes in and where. Looking is limited to the tools the app itself marks as read-only.${teamProject() ? ` These choices are saved in the project <b>${esc(teamProject().name)}</b>.` : ""}</p>`
+        <p class="small-note muted">Changes in a connected app are real. With one editor, the others hand in research, models and code, and the editor decides what goes in and where. Looking is limited to the tools the app itself marks as read-only.${teamProject() ? ` These choices are saved in the project <b>${esc(teamProject().name)}</b>.` : ""}</p>`
         : `<p class="small-note muted">No connectors found. Add one on the Connectors screen.</p>`}
       <div class="section-title">Skills</div>
       <p class="tm-skills">${S.teamInfo?.skillsOn ?? "?"} skills are on. For every job, the worker sees the few that fit and picks what to use. <button type="button" class="link" data-tm-skills>Open the Skills list</button></p>
       <div class="section-title">How it runs</div>
       <label class="pick"><input type="checkbox" data-tm-opt="approve" ${S.team.approve ? "checked" : ""}>Show me the plan before work starts</label>
+      <label class="pick tm-review"><span>Wait for my review</span><select data-tm-opt="review">${[["app", "after a round that changed a connected app"], ["always", "after every round"], ["never", "never"]].map(([v, l]) =>
+        `<option value="${v}" ${v === S.team.review ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label class="pick"><input type="checkbox" data-tm-opt="web" ${S.team.web ? "checked" : ""}>Workers may search the web</label>
+      <label class="pick"><input type="checkbox" data-tm-opt="browser" ${S.team.browser && S.teamInfo?.browser !== false ? "checked" : ""} ${S.teamInfo?.browser === false ? "disabled" : ""}>…and open pages in a browser I can watch${S.teamInfo?.browser === false ? `<small>needs Microsoft Edge</small>` : ""}</label>
       <div class="tm-limits">
         <label class="field"><span>Minutes per job</span><input type="number" min="1" max="120" data-tm-opt="minutes" value="${esc(S.team.minutes)}"></label>
         <label class="field"><span>Rounds of work</span><input type="number" min="1" max="5" data-tm-opt="rounds" value="${esc(S.team.rounds)}"></label>
@@ -192,9 +202,19 @@ function onTeamInput(e) {
     else S.team.floors[d.tmFloor] = Math.max(0, Math.min(90, Math.round(Number(t.value))));
   } else if (d.tmModel) member(d.tmModel, { model: t.value });
   else if (d.tmConn) { t.closest(".tm-row").classList.toggle("off", !t.checked); return setConnector(d.tmConn, { on: t.checked }); }
-  else if (d.tmEditor) return setConnector(d.tmEditor, { editor: t.value });
+  else if (d.tmEditor) {
+    const who = t.closest(".tm-row").querySelector(".tm-who");
+    who.hidden = t.value !== "everyone";
+    who.querySelectorAll("input").forEach((x) => { x.checked = true; });
+    return setConnector(d.tmEditor, { editor: t.value });
+  } else if (d.tmMay) {
+    const boxes = [...t.closest(".tm-who").querySelectorAll("input")];
+    const on = boxes.filter((x) => x.checked).map((x) => x.value === S.team.boss.agent ? "boss" : x.value);
+    if (on.length < 2) { t.checked = true; return toast("At least one other worker has to stay. Choose “The boss edits” for the boss alone."); }
+    return setConnector(d.tmMay, { editor: on.length === boxes.length ? "everyone" : on.join("+") });
+  }
   else if (d.tmLook) return setConnector(d.tmLook, { look: t.checked });
-  else if (d.tmOpt) S.team[d.tmOpt] = t.type === "checkbox" ? t.checked : t.value === "" ? "" : Number(t.value);
+  else if (d.tmOpt) S.team[d.tmOpt] = t.type === "checkbox" ? t.checked : t.value === "" ? "" : d.tmOpt === "review" ? t.value : Number(t.value);
   else return;
   saveTeam();
 }
@@ -222,6 +242,8 @@ function bossCardHTML(run) {
       ${run.phase === "approval" && runActive() ? `${planLeftHTML(run)}
         <div class="tr-approve"><textarea id="planChange" rows="2" aria-label="What should change in the plan" placeholder="Want something different? Write it here and press Change the plan."></textarea>
           <div><button class="btn ghost" data-team-decide="change">Change the plan</button><button class="btn primary" data-team-decide="go">Start the team</button></div></div>` : ""}
+      ${run.phase === "review" && runActive() ? `<div class="tr-review"><div><b>Your turn: try what the team made${run.round > 1 || run.rounds > 1 ? ` in round ${run.round}` : ""}.</b>
+        <span>If it is good, let the boss go on. If not, write below what should change.</span></div><button class="btn primary" data-team-decide="go">Looks good, go on</button></div>` : ""}
       ${run.error ? `<p class="tr-error">${esc(run.error)}</p>` : ""}
       ${run.branch && !runActive() ? `<div class="wt">${BRANCH_ICON}<span>${run.changes ? `${run.changes} changed file${run.changes === 1 ? "" : "s"} on` : "Nothing changed on"} <code>${esc(run.branch)}</code></span><span class="spacer"></span><button class="btn small ghost" data-team-git>Review in Git</button></div>` : ""}
       ${resultsHTML(run)}
@@ -243,7 +265,7 @@ function talkHTML(run) {
   const busy = run.state === "saving";
   return `<form class="tr-talk" id="talkForm">
     <div class="tr-talk-pics" id="talkPics">${talkPicsHTML()}</div>
-    <textarea id="talkInput" rows="1" maxlength="6000" aria-label="Message to the boss" placeholder="${runActive() ? "Tell the boss something while the team works…" : "Ask the boss, or say what to change…"}"></textarea>
+    <textarea id="talkInput" rows="1" maxlength="6000" aria-label="Message to the boss" placeholder="${run.phase === "review" && runActive() ? "What should change? A picture helps…" : runActive() ? "Tell the boss something while the team works…" : "Ask the boss, or say what to change…"}"></textarea>
     <button type="button" class="icon-btn" data-talk-attach title="Add a picture" aria-label="Add a picture"><svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6L15.5 6"/></svg></button>
     <button class="btn primary" ${busy ? "disabled" : ""}>Send</button></form>`;
 }
@@ -294,7 +316,7 @@ function jobCardHTML(j) {
   const model = j.model ? w.models?.find((m) => m.id === j.model)?.label || j.model : "";
   const title = (id) => S.run.jobs.find((x) => x.id === id)?.title || id;
   const planned = (S.run.phase === "approval" || S.run.phase === "planning") && !j.started && !j.ended;
-  const waits = { Queued: "Waiting", Waiting: "Helpers at work" };
+  const waits = { Queued: "Waiting", Waiting: "Helpers at work", Checking: "Boss is checking" };
   const opened = j.activity.join("\n");  // a running worker's choice shows as soon as it opens the skill
   const chips = planned ? j.suggested : [...new Set([...j.skills, ...j.offered.filter((s) => new RegExp(`\\.mc-skills[\\\\/]+${s.replace(/[^\w.-]+/g, "-").replace(/\./g, "\\.")}[\\\\/]`, "i").test(opened))])];
   const pics = j.files.filter((f) => IMG_FILE.test(f)), other = j.files.filter((f) => !IMG_FILE.test(f));
@@ -312,6 +334,8 @@ function jobCardHTML(j) {
       ${planned ? `<div class="tr-brief">${md(j.brief)}</div>` : `<details class="tr-more"><summary>What the boss asked for</summary><div class="tr-brief">${md(j.brief)}</div></details>`}
       ${pics.length && S.run.folder ? `<div class="tr-pics">${pics.map((f) => `<button data-view-file="${esc(f)}" title="${esc(f)}"><img src="${esc(fileUrl(f))}" alt="${esc(f.split("/").pop())}" loading="lazy"></button>`).join("")}</div>` : ""}
       ${other.length ? `<ul class="tr-files">${other.slice(0, 8).map((f) => `<li><button class="link" data-view-file="${esc(f)}">${esc(f)}</button></li>`).join("")}${other.length > 8 ? `<li class="muted">and ${other.length - 8} more</li>` : ""}</ul>` : ""}
+      ${(j.checks || []).map((c) => `<p class="tr-check ${c.ok ? "ok" : "bad"}"><b>${c.ok ? "The boss checked the app: good" : c.ok === false ? "The boss checked the app: not good" : "The boss could not check the app"}</b> ${esc(c.text)}</p>`).join("")}
+      ${browserRowHTML(j)}
       ${j.output || live ? `<div class="tr-out md output" data-job-out>${j.output ? md(j.output) : `<span class="muted">Working…</span>`}</div>` : ""}
       ${j.activity.length ? `<details class="activity" data-activity="job-${esc(j.id)}"><summary>${ICON.pulse}<span>${j.activity.length} events · ${esc(last)}</span></summary><pre>${esc(j.activity.join("\n"))}</pre></details>` : ""}
     </article>`;
@@ -357,7 +381,7 @@ function renderTeamRunbar() {
   const run = S.run, jobs = run.jobs, ended = jobs.filter((j) => j.ended).length;
   $("#runTitle").textContent = runActive() ? (run.phase === "working" ? `${PHASES.working} · ${ended} of ${jobs.length} job${jobs.length === 1 ? "" : "s"} done` : PHASES[run.phase])
     : { done: "Mission complete", partial: "Finished with issues", stopped: "Stopped" }[run.state] || run.state;
-  $("#runDot").className = "dot " + (run.phase === "approval" && runActive() ? "warn" : runActive() ? "live" : run.state === "done" ? "ok" : "warn");
+  $("#runDot").className = "dot " + (["approval", "review"].includes(run.phase) && runActive() ? "warn" : runActive() ? "live" : run.state === "done" ? "ok" : "warn");
   $("#runProgress").style.width = `${!runActive() ? 100 : jobs.length ? (ended / jobs.length) * 100 : 0}%`;
   if (!runActive()) $("#runMeta").textContent = run.report ? `Saved to Missions/${run.report}` : "";
   const usages = [run.boss.usage, ...jobs.map((j) => j.usage)].filter(Boolean), costs = usages.filter((u) => u.cost != null);
@@ -425,10 +449,10 @@ function onTeamEvent(ev) {
     if (drop) { S.talkPics = S.talkPics.filter((p) => p.key !== drop.dataset.talkDrop); $("#talkPics").innerHTML = talkPicsHTML(); return; }
     const decide = e.target.closest("[data-team-decide]");
     if (decide) {
-      const text = $("#planChange").value.trim();
+      const text = $("#planChange")?.value.trim() || "";
       if (decide.dataset.teamDecide === "change" && !text) { toast("Write what should change first", "error"); $("#planChange").focus(); return; }
       decide.disabled = true;
-      try { await api("/api/team/decide", { body: { run: S.run.id, action: decide.dataset.teamDecide, text } }); $("#planChange").value = ""; }
+      try { await api("/api/team/decide", { body: { run: S.run.id, action: decide.dataset.teamDecide, text } }); if ($("#planChange")) $("#planChange").value = ""; }
       catch (err) { toast(err.message, "error"); decide.disabled = false; }
       return;
     }

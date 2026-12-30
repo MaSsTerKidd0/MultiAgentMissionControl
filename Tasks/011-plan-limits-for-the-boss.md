@@ -1,9 +1,8 @@
 ---
-status: review
+status: done
 owner: claude
 reviewer: user
 ---
-
 # Plan limits for the boss
 
 ## Goal
